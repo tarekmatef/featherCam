@@ -2,6 +2,7 @@ import argparse
 from collections import defaultdict
 from pathlib import Path
 import random
+import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from omegaconf import DictConfig
@@ -10,6 +11,12 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 from torchvision.datasets.utils import download_and_extract_archive
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from src.config_utils import get_section, is_mapping_config
 
 CUB_ARCHIVE_FILENAME = "CUB_200_2011.tgz"
 CUB_EXTRACTED_FOLDER = "CUB_200_2011"
@@ -161,19 +168,23 @@ class CUB200Dataset(Dataset):
         self.samples = self._load_metadata()
         self.bboxes = self._load_bboxes()
 
-    def _load_bboxes(self) -> Dict[Path, Tuple[float, float, float, float]]:
+    def _read_image_paths(self) -> Dict[int, str]:
         images_file = self.cub_dir / "images.txt"
-        bboxes_file = self.cub_dir / "bounding_boxes.txt"
-        if not images_file.exists() or not bboxes_file.exists():
-            return {}
-
         img_paths: Dict[int, str] = {}
         with open(images_file, "r", encoding="utf-8") as f:
             for line in f:
                 parts = line.strip().split()
                 if len(parts) == 2:
                     img_paths[int(parts[0])] = parts[1]
+        return img_paths
 
+    def _load_bboxes(self) -> Dict[Path, Tuple[float, float, float, float]]:
+        images_file = self.cub_dir / "images.txt"
+        bboxes_file = self.cub_dir / "bounding_boxes.txt"
+        if not images_file.exists() or not bboxes_file.exists():
+            return {}
+
+        img_paths = self._read_image_paths()
         bboxes: Dict[Path, Tuple[float, float, float, float]] = {}
         with open(bboxes_file, "r", encoding="utf-8") as f:
             for line in f:
@@ -191,16 +202,10 @@ class CUB200Dataset(Dataset):
         return bboxes
 
     def _load_metadata(self) -> List[Tuple[Path, int]]:
-        images_file = self.cub_dir / "images.txt"
         labels_file = self.cub_dir / "image_class_labels.txt"
         split_file = self.cub_dir / "train_test_split.txt"
 
-        img_paths: Dict[int, str] = {}
-        with open(images_file, "r", encoding="utf-8") as f:
-            for line in f:
-                parts = line.strip().split()
-                if len(parts) == 2:
-                    img_paths[int(parts[0])] = parts[1]
+        img_paths = self._read_image_paths()
 
         labels: Dict[int, int] = {}
         with open(labels_file, "r", encoding="utf-8") as f:
@@ -283,6 +288,26 @@ def get_cub200_transforms(
     return train_transform, val_transform
 
 
+def _extract_loader_settings(
+    cfg: Union[Dict[str, Any], DictConfig],
+) -> Dict[str, Any]:
+    """Extract shared CUB-200 DataLoader configuration values from `cfg`."""
+    data_cfg = get_section(cfg, "data")
+    train_cfg = get_section(cfg, "training")
+    mapping_cfg = cfg if is_mapping_config(cfg) else {}
+
+    return {
+        "data_dir": data_cfg.get("data_dir", mapping_cfg.get("data_dir", "data")),
+        "image_size": int(data_cfg.get("image_size", mapping_cfg.get("image_size", 224))),
+        "num_workers": int(data_cfg.get("num_workers", mapping_cfg.get("num_workers", 4))),
+        "download": bool(data_cfg.get("download", mapping_cfg.get("download", True))),
+        "val_split": float(data_cfg.get("val_split", mapping_cfg.get("val_split", 0.2))),
+        "seed": int(data_cfg.get("seed", mapping_cfg.get("seed", 42))),
+        "batch_size": int(train_cfg.get("batch_size", mapping_cfg.get("batch_size", 32))),
+        "pin_memory": torch.cuda.is_available(),
+    }
+
+
 def create_dataloaders(
     cfg: Union[Dict[str, Any], DictConfig],
 ) -> Tuple[DataLoader, DataLoader]:
@@ -290,34 +315,23 @@ def create_dataloaders(
     Create and return `(train_loader, val_loader)` for CUB-200-2011 from config
     using a stratified split (default 80/20) on the official train split.
     """
-    data_cfg = cfg.get("data", {}) if isinstance(cfg, (dict, DictConfig)) else {}
-    train_cfg = cfg.get("training", {}) if isinstance(cfg, (dict, DictConfig)) else {}
-
-    data_dir = data_cfg.get("data_dir", cfg.get("data_dir", "data"))
-    image_size = int(data_cfg.get("image_size", cfg.get("image_size", 224)))
-    num_workers = int(data_cfg.get("num_workers", cfg.get("num_workers", 4)))
-    download = bool(data_cfg.get("download", cfg.get("download", True)))
-    val_split = float(data_cfg.get("val_split", cfg.get("val_split", 0.2)))
-    seed = int(data_cfg.get("seed", cfg.get("seed", 42)))
-    batch_size = int(train_cfg.get("batch_size", cfg.get("batch_size", 32)))
-    pin_memory = torch.cuda.is_available()
-
-    train_transform, val_transform = get_cub200_transforms(image_size=image_size)
+    settings = _extract_loader_settings(cfg)
+    train_transform, val_transform = get_cub200_transforms(image_size=settings["image_size"])
 
     full_train_dataset = CUB200Dataset(
-        root=data_dir,
+        root=settings["data_dir"],
         train=True,
         transform=None,
-        download=download,
+        download=settings["download"],
     )
     train_samples, val_samples = stratified_split_samples(
         full_train_dataset.samples,
-        val_ratio=val_split,
-        seed=seed,
+        val_ratio=settings["val_split"],
+        seed=settings["seed"],
     )
 
     train_dataset = CUB200Dataset(
-        root=data_dir,
+        root=settings["data_dir"],
         train=True,
         transform=train_transform,
         download=False,
@@ -326,7 +340,7 @@ def create_dataloaders(
         crop_bbox=True,
     )
     val_dataset = CUB200Dataset(
-        root=data_dir,
+        root=settings["data_dir"],
         train=True,
         transform=val_transform,
         download=False,
@@ -337,17 +351,17 @@ def create_dataloaders(
 
     train_loader = DataLoader(
         train_dataset,
-        batch_size=batch_size,
+        batch_size=settings["batch_size"],
         shuffle=True,
-        num_workers=num_workers,
-        pin_memory=pin_memory,
+        num_workers=settings["num_workers"],
+        pin_memory=settings["pin_memory"],
     )
     val_loader = DataLoader(
         val_dataset,
-        batch_size=batch_size,
+        batch_size=settings["batch_size"],
         shuffle=False,
-        num_workers=num_workers,
-        pin_memory=pin_memory,
+        num_workers=settings["num_workers"],
+        pin_memory=settings["pin_memory"],
     )
 
     return train_loader, val_loader
@@ -359,31 +373,22 @@ def create_test_dataloader(
     """
     Create and return `test_loader` for the official CUB-200-2011 test split (`is_train == 0`).
     """
-    data_cfg = cfg.get("data", {}) if isinstance(cfg, (dict, DictConfig)) else {}
-    train_cfg = cfg.get("training", {}) if isinstance(cfg, (dict, DictConfig)) else {}
-
-    data_dir = data_cfg.get("data_dir", cfg.get("data_dir", "data"))
-    image_size = int(data_cfg.get("image_size", cfg.get("image_size", 224)))
-    num_workers = int(data_cfg.get("num_workers", cfg.get("num_workers", 4)))
-    download = bool(data_cfg.get("download", cfg.get("download", True)))
-    batch_size = int(train_cfg.get("batch_size", cfg.get("batch_size", 32)))
-    pin_memory = torch.cuda.is_available()
-
-    _, test_transform = get_cub200_transforms(image_size=image_size)
+    settings = _extract_loader_settings(cfg)
+    _, test_transform = get_cub200_transforms(image_size=settings["image_size"])
 
     test_dataset = CUB200Dataset(
-        root=data_dir,
+        root=settings["data_dir"],
         train=False,
         transform=test_transform,
-        download=download,
+        download=settings["download"],
     )
 
     return DataLoader(
         test_dataset,
-        batch_size=batch_size,
+        batch_size=settings["batch_size"],
         shuffle=False,
-        num_workers=num_workers,
-        pin_memory=pin_memory,
+        num_workers=settings["num_workers"],
+        pin_memory=settings["pin_memory"],
     )
 
 

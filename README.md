@@ -25,15 +25,23 @@ featherCam/
 │   └── training/training.yaml    # Optimizer, checkpointing, early stopping, and sweep settings
 ├── src/
 │   ├── cli.py                    # Main CLI entrypoint (train, tune, validate, test)
+│   ├── config_utils.py           # Config section, device, and checkpoint path helpers
 │   ├── data/cub200.py            # CUB-200-2011 downloader, Dataset, and DataLoaders
+│   ├── evaluation/
+│   │   └── evaluator.py          # Held-out test evaluation from checkpoints or W&B artifacts
 │   ├── models/
 │   │   ├── customcnn.py          # FeatherNext / FeatherCam / MockFeatherCam architectures
-│   │   └── factory.py            # ModelFactory
+│   │   └── factory.py            # ModelFactory registry
+│   ├── tracking/
+│   │   └── wandb_tracker.py      # Centralized W&B runs, metrics, sweeps, and artifacts
 │   └── training/
-│       ├── optimizer.py          # OptimizerFactory (AdamW, Adam, SGD, RMSprop)
-│       └── trainer.py            # Training loop, EarlyStopping, checkpointing, W&B model I/O, test evaluation
+│       ├── checkpoint.py         # Atomic checkpoint save/load utilities
+│       ├── early_stopping.py     # EarlyStopping monitor & best-weight restoration
+│       ├── optimizer.py          # OptimizerFactory with split head/backbone LRs
+│       └── trainer.py            # Training & validation epoch loops
 └── tests/
     ├── test_factory.py           # Unit tests for models, dataloaders, checkpointing, and evaluation
+    ├── test_modules.py           # Unit tests for config helpers, factories, tracking, evaluator, and CLI
     └── test_wandb.py             # End-to-end W&B artifact upload/reload test
 ```
 

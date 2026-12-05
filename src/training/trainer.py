@@ -1,159 +1,27 @@
-import copy
 from pathlib import Path
-import tempfile
 from typing import Any, Dict, Optional, Tuple, Union
 
-import torch
 from omegaconf import DictConfig
+import torch
 from torch import nn
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader
 
-try:
-    import wandb
-except ImportError:
-    wandb = None
-
-
-class EarlyStopping:
-    """
-    Monitor a validation metric and stop training when it stops improving.
-    """
-
-    def __init__(
-        self,
-        patience: int = 5,
-        min_delta: float = 0.0,
-        monitor: str = "val_loss",
-        mode: Optional[str] = None,
-        restore_best_weights: bool = True,
-        best_score: Optional[float] = None,
-        counter: int = 0,
-    ) -> None:
-        self.patience = int(patience)
-        self.min_delta = float(min_delta)
-        self.monitor = str(monitor).strip()
-        if mode is None:
-            self.mode = "max" if "acc" in self.monitor else "min"
-        else:
-            self.mode = str(mode).strip().lower()
-        if self.mode not in ("min", "max"):
-            raise ValueError(f"Unsupported EarlyStopping mode '{self.mode}'. Expected 'min' or 'max'.")
-
-        self.restore_best_weights = bool(restore_best_weights)
-        self.best_score: Optional[float] = best_score
-        self.counter: int = int(counter)
-        self.early_stop: bool = False
-        self.best_state_dict: Optional[Dict[str, Any]] = None
-
-    def is_improvement(self, score: float) -> bool:
-        if self.best_score is None:
-            return True
-        if self.mode == "min":
-            return score < (self.best_score - self.min_delta)
-        return score > (self.best_score + self.min_delta)
-
-    def step(self, score: float, model: Optional[nn.Module] = None) -> bool:
-        """
-        Update early stopping state with `score`.
-        Returns True if `score` is a new best, False otherwise.
-        """
-        if self.is_improvement(score):
-            self.best_score = float(score)
-            self.counter = 0
-            if model is not None and self.restore_best_weights:
-                self.best_state_dict = copy.deepcopy(model.state_dict())
-            return True
-
-        self.counter += 1
-        if self.counter >= self.patience:
-            self.early_stop = True
-        return False
-
-    def state_dict(self) -> Dict[str, Any]:
-        return {
-            "patience": self.patience,
-            "min_delta": self.min_delta,
-            "monitor": self.monitor,
-            "mode": self.mode,
-            "restore_best_weights": self.restore_best_weights,
-            "best_score": self.best_score,
-            "counter": self.counter,
-            "early_stop": self.early_stop,
-            "best_state_dict": self.best_state_dict,
-        }
-
-    def load_state_dict(self, state: Dict[str, Any]) -> None:
-        self.best_score = state.get("best_score", self.best_score)
-        self.counter = int(state.get("counter", self.counter))
-        self.early_stop = bool(state.get("early_stop", False))
-        if "best_state_dict" in state and state["best_state_dict"] is not None:
-            self.best_state_dict = state["best_state_dict"]
-
-
-def save_checkpoint(
-    filepath: Union[str, Path],
-    model: nn.Module,
-    optimizer: Optimizer,
-    epoch: int,
-    history: Dict[str, list],
-    early_stopping: Optional[EarlyStopping] = None,
-    extra_state: Optional[Dict[str, Any]] = None,
-) -> Path:
-    """
-    Atomically save full training state checkpoint to `filepath` for error recovery.
-    """
-    target_path = Path(filepath)
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-
-    state: Dict[str, Any] = {
-        "epoch": int(epoch),
-        "model_state_dict": model.state_dict(),
-        "optimizer_state_dict": optimizer.state_dict(),
-        "history": history,
-    }
-    if early_stopping is not None:
-        state["early_stopping"] = early_stopping.state_dict()
-        state["best_score"] = early_stopping.best_score
-    if extra_state:
-        state.update(extra_state)
-
-    tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
-    torch.save(state, tmp_path)
-    tmp_path.replace(target_path)
-    return target_path
-
-
-def load_checkpoint(
-    filepath: Union[str, Path],
-    model: nn.Module,
-    optimizer: Optional[Optimizer] = None,
-    early_stopping: Optional[EarlyStopping] = None,
-    device: Union[str, torch.device] = "cpu",
-) -> Dict[str, Any]:
-    """
-    Load training state checkpoint from `filepath` into `model`, `optimizer`,
-    and `early_stopping`. Returns the loaded checkpoint dictionary.
-    """
-    ckpt_path = Path(filepath)
-    if not ckpt_path.exists():
-        raise FileNotFoundError(f"Checkpoint file not found at '{ckpt_path}'.")
-
-    checkpoint = torch.load(ckpt_path, map_location=device, weights_only=False)
-    model.load_state_dict(checkpoint["model_state_dict"])
-    model.to(device)
-
-    if optimizer is not None and "optimizer_state_dict" in checkpoint:
-        optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
-        for state in optimizer.state.values():
-            for k, v in state.items():
-                if isinstance(v, torch.Tensor):
-                    state[k] = v.to(device)
-
-    if early_stopping is not None and "early_stopping" in checkpoint:
-        early_stopping.load_state_dict(checkpoint["early_stopping"])
-
-    return checkpoint
+from src.config_utils import (
+    get_section,
+    is_mapping_config,
+    resolve_checkpoint_path,
+    resolve_device,
+)
+from src.tracking.wandb_tracker import (
+    is_run_active,
+    load_model_from_wandb,
+    log_metrics,
+    save_model_to_wandb,
+    watch_model,
+)
+from src.training.checkpoint import load_checkpoint, save_checkpoint
+from src.training.early_stopping import EarlyStopping
 
 
 def train_one_epoch(
@@ -221,6 +89,53 @@ def validate(
     return avg_loss, accuracy
 
 
+def _build_early_stopping(
+    train_cfg: Union[Dict[str, Any], DictConfig],
+    cfg: Union[Dict[str, Any], DictConfig],
+) -> Optional[EarlyStopping]:
+    """Instantiate EarlyStopping from config if enabled."""
+    es_cfg = train_cfg.get("early_stopping", cfg.get("early_stopping", {})) or {}
+    if not bool(es_cfg.get("enabled", True)):
+        return None
+    return EarlyStopping(
+        patience=int(es_cfg.get("patience", 5)),
+        min_delta=float(es_cfg.get("min_delta", 0.0)),
+        monitor=str(es_cfg.get("monitor", "val_loss")),
+        mode=es_cfg.get("mode", None),
+        restore_best_weights=bool(es_cfg.get("restore_best_weights", True)),
+    )
+
+
+def _resume_training_state(
+    resume_from: Union[bool, str, Path],
+    checkpoint_dir: Optional[Path],
+    model: nn.Module,
+    opt: Optimizer,
+    early_stopping: Optional[EarlyStopping],
+    device: torch.device,
+    history: Dict[str, list],
+) -> int:
+    """Restore training state from checkpoint and return the next epoch number."""
+    resume_path = resolve_checkpoint_path(resume_from, checkpoint_dir)
+    ckpt = load_checkpoint(
+        filepath=resume_path,
+        model=model,
+        optimizer=opt,
+        early_stopping=early_stopping,
+        device=device,
+    )
+    start_epoch = int(ckpt.get("epoch", 0)) + 1
+    loaded_history = ckpt.get("history")
+    if isinstance(loaded_history, dict):
+        for key in history:
+            if key in loaded_history and isinstance(loaded_history[key], list):
+                history[key] = list(loaded_history[key])
+    if early_stopping is not None:
+        early_stopping.early_stop = False
+    print(f"Resumed training state from '{resume_path}' at epoch {start_epoch}.")
+    return start_epoch
+
+
 def train(
     model: nn.Module,
     opt: Optimizer,
@@ -246,37 +161,20 @@ def train(
         Dictionary containing epoch history for `train_loss`, `train_acc`, `val_loss`, and `val_acc`.
     """
     cfg = cfg or {}
-    train_cfg = cfg.get("training", cfg) if isinstance(cfg, (dict, DictConfig)) else {}
+    train_cfg = get_section(cfg, "training", default=cfg if is_mapping_config(cfg) else {})
     epochs = int(train_cfg.get("epochs", cfg.get("epochs", 10)))
-
-    if device is None:
-        default_device = "cuda" if torch.cuda.is_available() else "cpu"
-        device_str = train_cfg.get("device", cfg.get("device", default_device))
-        device = torch.device(device_str)
-    else:
-        device = torch.device(device)
+    resolved_device = resolve_device(cfg, device=device)
 
     if criterion is None:
         criterion = nn.CrossEntropyLoss()
 
-    model.to(device)
+    model.to(resolved_device)
 
     ckpt_dir_raw = train_cfg.get("checkpoint_dir", cfg.get("checkpoint_dir", "outputs/checkpoints"))
     checkpoint_dir: Optional[Path] = Path(ckpt_dir_raw) if ckpt_dir_raw else None
     resume_from = train_cfg.get("resume_from", cfg.get("resume_from", None))
 
-    es_cfg = train_cfg.get("early_stopping", cfg.get("early_stopping", {})) or {}
-    es_enabled = bool(es_cfg.get("enabled", True))
-    early_stopping: Optional[EarlyStopping] = None
-    if es_enabled:
-        early_stopping = EarlyStopping(
-            patience=int(es_cfg.get("patience", 5)),
-            min_delta=float(es_cfg.get("min_delta", 0.0)),
-            monitor=str(es_cfg.get("monitor", "val_loss")),
-            mode=es_cfg.get("mode", None),
-            restore_best_weights=bool(es_cfg.get("restore_best_weights", True)),
-        )
-
+    early_stopping = _build_early_stopping(train_cfg, cfg)
     history: Dict[str, list] = {
         "train_loss": [],
         "train_acc": [],
@@ -286,32 +184,18 @@ def train(
     start_epoch = 1
 
     if resume_from:
-        if isinstance(resume_from, bool):
-            if checkpoint_dir is None:
-                raise ValueError("Cannot resume with `resume_from=True` when `checkpoint_dir` is disabled.")
-            resume_path = checkpoint_dir / "latest_checkpoint.pt"
-        else:
-            resume_path = Path(str(resume_from))
-        ckpt = load_checkpoint(
-            filepath=resume_path,
+        start_epoch = _resume_training_state(
+            resume_from=resume_from,
+            checkpoint_dir=checkpoint_dir,
             model=model,
-            optimizer=opt,
+            opt=opt,
             early_stopping=early_stopping,
-            device=device,
+            device=resolved_device,
+            history=history,
         )
-        start_epoch = int(ckpt.get("epoch", 0)) + 1
-        loaded_history = ckpt.get("history")
-        if isinstance(loaded_history, dict):
-            for key in history:
-                if key in loaded_history and isinstance(loaded_history[key], list):
-                    history[key] = list(loaded_history[key])
-        if early_stopping is not None:
-            early_stopping.early_stop = False
-        print(f"Resumed training state from '{resume_path}' at epoch {start_epoch}.")
 
     metrics: Dict[str, Any] = {}
-    if wandb is not None and getattr(wandb, "run", None) is not None:
-        wandb.watch(model, log="gradients", log_freq=100)
+    watch_model(model, log="gradients", log_freq=100)
 
     for epoch in range(start_epoch, epochs + 1):
         train_loss, train_acc = train_one_epoch(
@@ -319,7 +203,7 @@ def train(
             train_loader=train_loader,
             criterion=criterion,
             optimizer=opt,
-            device=device,
+            device=resolved_device,
         )
         history["train_loss"].append(train_loss)
         history["train_acc"].append(train_acc)
@@ -336,7 +220,7 @@ def train(
                 model=model,
                 val_loader=val_loader,
                 criterion=criterion,
-                device=device,
+                device=resolved_device,
             )
             history["val_loss"].append(val_loss)
             history["val_acc"].append(val_acc)
@@ -376,8 +260,7 @@ def train(
                     early_stopping=early_stopping,
                 )
 
-        if wandb is not None and getattr(wandb, "run", None) is not None:
-            wandb.log(metrics, step=epoch)
+        log_metrics(metrics, step=epoch)
 
         if early_stopping is not None and early_stopping.early_stop:
             print(
@@ -392,62 +275,22 @@ def train(
         and early_stopping.best_state_dict is not None
     ):
         model.load_state_dict(early_stopping.best_state_dict)
-        model.to(device)
+        model.to(resolved_device)
 
-    if wandb is not None and getattr(wandb, "run", None) is not None:
-        model_name = str(cfg.get("model_name", "model")).strip().lower() if isinstance(cfg, (dict, DictConfig)) else "model"
+    if is_run_active():
+        model_name = (
+            str(cfg.get("model_name", "model")).strip().lower()
+            if is_mapping_config(cfg)
+            else "model"
+        )
         artifact_name = f"{model_name}-weights"
-        save_model_to_wandb(model=model, artifact_name=artifact_name, metadata={"epochs": epochs, **metrics})
+        save_model_to_wandb(
+            model=model,
+            artifact_name=artifact_name,
+            metadata={"epochs": epochs, **metrics},
+        )
 
     return history
-
-
-def save_model_to_wandb(
-    model: nn.Module,
-    artifact_name: str = "model-weights",
-    filename: str = "model_weights.pt",
-    metadata: Optional[Dict[str, Any]] = None,
-):
-    """Save `model.state_dict()` and upload it as a W&B model artifact on the active run."""
-    if wandb is None or getattr(wandb, "run", None) is None:
-        raise RuntimeError("An active wandb.run is required to log model weights to W&B.")
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        weight_path = Path(tmpdir) / filename
-        torch.save(model.state_dict(), weight_path)
-        artifact = wandb.Artifact(name=artifact_name, type="model", metadata=metadata or {})
-        artifact.add_file(str(weight_path), name=filename)
-        logged_artifact = wandb.run.log_artifact(artifact)
-        logged_artifact.wait()
-        return logged_artifact
-
-
-def load_model_from_wandb(
-    model: nn.Module,
-    artifact_ref: str,
-    filename: str = "model_weights.pt",
-    device: Union[str, torch.device] = "cpu",
-) -> nn.Module:
-    """
-    Download model weights from a W&B artifact and load them into `model`.
-
-    Args:
-        model: Uninitialized or freshly created nn.Module of matching architecture.
-        artifact_ref: Full W&B artifact path, e.g. 'entity/project/artifact_name:version'.
-        filename: Name of the weights file inside the artifact.
-        device: Device to map loaded tensors onto.
-    """
-    if wandb is None:
-        raise ImportError("wandb is not installed.")
-
-    api = wandb.Api()
-    artifact = api.artifact(artifact_ref, type="model")
-    with tempfile.TemporaryDirectory() as tmpdir:
-        artifact_dir = Path(artifact.download(root=tmpdir))
-        state_dict = torch.load(artifact_dir / filename, map_location=device, weights_only=True)
-        model.load_state_dict(state_dict)
-    model.to(device)
-    return model
 
 
 def evaluate_on_test(
@@ -458,62 +301,28 @@ def evaluate_on_test(
     criterion: Optional[nn.Module] = None,
     device: Optional[Union[str, torch.device]] = None,
 ) -> Tuple[float, float]:
-    """
-    Load a model by name/artifact from W&B and evaluate it on `test_loader`.
-    Returns `(test_loss, test_acc)`.
-    """
-    cfg = cfg or {}
-    train_cfg = cfg.get("training", cfg) if isinstance(cfg, (dict, DictConfig)) else {}
-    tracker_cfg = cfg.get("tracker", {}) if isinstance(cfg, (dict, DictConfig)) else {}
+    """Compatibility wrapper forwarding to `src.evaluation.evaluator.evaluate_on_test`."""
+    from src.evaluation.evaluator import evaluate_on_test as _evaluate_on_test
 
-    if device is None:
-        default_device = "cuda" if torch.cuda.is_available() else "cpu"
-        device_str = train_cfg.get("device", cfg.get("device", default_device))
-        device = torch.device(device_str)
-    else:
-        device = torch.device(device)
-
-    if criterion is None:
-        criterion = nn.CrossEntropyLoss()
-
-    resume_from = train_cfg.get("resume_from", cfg.get("resume_from", None)) if isinstance(cfg, (dict, DictConfig)) else None
-    if resume_from:
-        ckpt_dir = Path(train_cfg.get("checkpoint_dir", "outputs/checkpoints"))
-        ckpt_path = (ckpt_dir / "best_checkpoint.pt") if isinstance(resume_from, bool) else Path(str(resume_from))
-        load_checkpoint(filepath=ckpt_path, model=model, device=device)
-        source_label = str(ckpt_path)
-    else:
-        if artifact_name is None:
-            artifact_name = cfg.get("artifact_name") if isinstance(cfg, (dict, DictConfig)) else None
-
-        if not artifact_name:
-            model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower() if isinstance(cfg, (dict, DictConfig)) else "custom_cnn"
-            artifact_name = f"{model_name}-weights:latest"
-        else:
-            artifact_name = str(artifact_name).strip()
-            if ":" not in artifact_name:
-                if not artifact_name.endswith("-weights") and "/" not in artifact_name:
-                    artifact_name = f"{artifact_name}-weights:latest"
-                else:
-                    artifact_name = f"{artifact_name}:latest"
-
-        if "/" not in artifact_name:
-            entity = tracker_cfg.get("entity", "feathercam")
-            project = tracker_cfg.get("project", "feathercam-cnn")
-            artifact_ref = f"{entity}/{project}/{artifact_name}"
-        else:
-            artifact_ref = artifact_name
-
-        load_model_from_wandb(model=model, artifact_ref=artifact_ref, device=device)
-        source_label = artifact_ref
-
-    test_loss, test_acc = validate(
+    return _evaluate_on_test(
         model=model,
-        val_loader=test_loader,
+        test_loader=test_loader,
+        cfg=cfg,
+        artifact_name=artifact_name,
         criterion=criterion,
         device=device,
+        _load_wandb_fn=load_model_from_wandb,
     )
-    print(f"Test Evaluation ({source_label}) -> Test Loss: {test_loss:.4f} | Test Acc: {test_acc:.4f}")
-    return test_loss, test_acc
 
 
+__all__ = [
+    "EarlyStopping",
+    "evaluate_on_test",
+    "load_checkpoint",
+    "load_model_from_wandb",
+    "save_checkpoint",
+    "save_model_to_wandb",
+    "train",
+    "train_one_epoch",
+    "validate",
+]

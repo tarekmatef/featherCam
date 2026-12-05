@@ -1,12 +1,6 @@
 import torch
 from torch import nn
 
-import torch
-import torch.nn as nn
-
-import torch
-import torch.nn as nn
-
 class ResNeXtStageBlock(nn.Module):
     def __init__(self, in_c, c_per_group, groups, out_c, stride=1):
         super().__init__()
