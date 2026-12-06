@@ -15,6 +15,7 @@ from src.config_utils import (
 )
 from src.evaluation.colorization_metrics import evaluate_colorization
 from src.tracking.wandb_tracker import (
+    get_active_run_id,
     is_run_active,
     log_image,
     log_metrics,
@@ -264,6 +265,8 @@ def train_colorization(
             print(f"Epoch [{epoch}/{epochs}] Train Loss: {train_loss:.4f}")
 
         if checkpoint_dir is not None:
+            active_run_id = get_active_run_id()
+            ckpt_extra = {"wandb_run_id": active_run_id} if active_run_id else None
             save_checkpoint(
                 filepath=checkpoint_dir / "latest_checkpoint.pt",
                 model=model,
@@ -271,6 +274,7 @@ def train_colorization(
                 epoch=epoch,
                 history=history,
                 early_stopping=early_stopping,
+                extra_state=ckpt_extra,
             )
             if is_best:
                 save_checkpoint(
@@ -280,6 +284,7 @@ def train_colorization(
                     epoch=epoch,
                     history=history,
                     early_stopping=early_stopping,
+                    extra_state=ckpt_extra,
                 )
 
         log_metrics(metrics, step=epoch)

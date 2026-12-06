@@ -71,3 +71,15 @@ def load_checkpoint(
         early_stopping.load_state_dict(checkpoint["early_stopping"])
 
     return checkpoint
+
+
+def peek_checkpoint_run_id(filepath: Union[str, Path]) -> Optional[str]:
+    """Return the W&B run ID stored in `filepath`, or None if missing/absent."""
+    ckpt_path = Path(filepath)
+    if not ckpt_path.exists():
+        return None
+    checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    run_id = checkpoint.get("wandb_run_id") if isinstance(checkpoint, dict) else None
+    if run_id is not None and str(run_id).strip():
+        return str(run_id).strip()
+    return None

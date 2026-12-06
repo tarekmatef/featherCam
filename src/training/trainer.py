@@ -14,6 +14,7 @@ from src.config_utils import (
     resolve_device,
 )
 from src.tracking.wandb_tracker import (
+    get_active_run_id,
     is_run_active,
     load_model_from_wandb,
     log_metrics,
@@ -242,6 +243,8 @@ def train(
             )
 
         if checkpoint_dir is not None:
+            active_run_id = get_active_run_id()
+            ckpt_extra = {"wandb_run_id": active_run_id} if active_run_id else None
             save_checkpoint(
                 filepath=checkpoint_dir / "latest_checkpoint.pt",
                 model=model,
@@ -249,6 +252,7 @@ def train(
                 epoch=epoch,
                 history=history,
                 early_stopping=early_stopping,
+                extra_state=ckpt_extra,
             )
             if is_best:
                 save_checkpoint(
@@ -258,6 +262,7 @@ def train(
                     epoch=epoch,
                     history=history,
                     early_stopping=early_stopping,
+                    extra_state=ckpt_extra,
                 )
 
         log_metrics(metrics, step=epoch)
