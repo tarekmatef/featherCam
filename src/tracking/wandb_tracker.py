@@ -77,6 +77,17 @@ def log_metrics(
         wandb.log(metrics, step=step)
 
 
+def log_image(
+    key: str,
+    image_path: Union[str, Path],
+    step: Optional[int] = None,
+    caption: Optional[str] = None,
+) -> None:
+    """Log an image file to W&B when a run is active."""
+    if is_run_active():
+        wandb.log({key: wandb.Image(str(image_path), caption=caption)}, step=step)
+
+
 def resolve_artifact_ref(
     cfg: Optional[Union[Dict[str, Any], DictConfig]] = None,
     artifact_name: Optional[str] = None,
