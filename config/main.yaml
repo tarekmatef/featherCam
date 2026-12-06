@@ -3,10 +3,14 @@ defaults:
   - tracker: wandb # loads config/tracker/wandb.yaml under cfg.tracker
   - training: training
   - data: cub200
+  - colorization: colorization
   - _self_
 
 # Global Configuration
 # seed: 42
+task: classification # Options: "classification", "colorization"
 model_name: custom_cnn
 run_mode: train
 artifact_name: null
+image_path: null
+output_path: null

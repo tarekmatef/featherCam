@@ -1,0 +1,26 @@
+---
+encoder_name: "convnext"
+encoder_source: "wandb"                        # Options: "wandb", "checkpoint", "pretrained", "none"
+encoder_artifact: "convnext-weights:latest"    # W&B artifact ref or short name when encoder_source=wandb
+encoder_checkpoint: null                       # Local .pt path when encoder_source=checkpoint
+freeze_encoder: true                           # Stage 1: train decoder only; set false to fine-tune encoder
+loss: "l1"                                     # Options: "l1", "smooth_l1", "mse"
+optimizer: "AdamW"
+lr: 0.001                                      # Decoder learning rate
+backbone_lr: 0.00001                           # Unfrozen encoder learning rate (when freeze_encoder=false)
+weight_decay: 0.0001
+betas: [0.9, 0.999]
+eps: 0.00000001
+epochs: 20
+batch_size: 32
+checkpoint_dir: "outputs/checkpoints/colorization"
+resume_from: null
+early_stopping:
+  enabled: true
+  monitor: "val_loss"                          # Options: "val_loss", "val_psnr", "val_mae"
+  patience: 5
+  min_delta: 0.0
+  restore_best_weights: true
+viz_dir: "outputs/colorization"
+viz_every: 2
+viz_samples: 4
