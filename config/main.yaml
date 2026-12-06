@@ -50,6 +50,12 @@ hydra:
         colorization.resume_from         true (latest_checkpoint.pt) or <path.pt>
         colorization.early_stopping.monitor  val_loss | val_psnr | val_mae
 
+      Key tracker.* options (W&B hygiene):
+        tracker.run_name                 Custom run name (null = structured auto name)
+        tracker.group                    Run group (null = cls-<model> / color-<enc>)
+        tracker.tags / notes             Extra tags list / optional run description
+        tracker.log_test_to_run          true (attach test/* to training run) | false
+
       Examples:
         python src/cli.py model_name=convnext training.epochs=20
         python src/cli.py task=colorization colorization.loss=l1

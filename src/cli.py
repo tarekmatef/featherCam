@@ -1,6 +1,6 @@
 from pathlib import Path
 import sys
-from typing import Any, Callable, Dict, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 from dotenv import load_dotenv
 import hydra
@@ -12,7 +12,12 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from src.config_utils import get_section, is_mapping_config, resolve_device
+from src.config_utils import (
+    get_section,
+    is_mapping_config,
+    resolve_checkpoint_path,
+    resolve_device,
+)
 from src.data.colorization import (
     create_colorization_dataloaders,
     create_colorization_test_dataloader,
@@ -26,7 +31,16 @@ from src.evaluation.colorization_metrics import (
 from src.evaluation.evaluator import evaluate_on_test
 from src.models.colorizer import build_colorization_model
 from src.models.factory import ModelFactory
-from src.tracking.wandb_tracker import finish_run, run_sweep, start_run, sweep_trial
+from src.tracking.wandb_tracker import (
+    build_run_group,
+    build_run_name,
+    build_run_tags,
+    finish_run,
+    run_sweep,
+    start_run,
+    sweep_trial,
+)
+from src.training.checkpoint import peek_checkpoint_run_id
 from src.training.colorization_trainer import (
     build_colorization_criterion,
     train_colorization,
@@ -87,6 +101,13 @@ def format_options_help() -> str:
         "  colorization.batch_size=<int>         Batch size (default: 32)",
         "  colorization.resume_from=<bool|path>  null | true | <path/to/ckpt.pt>",
         "  colorization.early_stopping.monitor   val_loss | val_psnr | val_mae",
+        "",
+        "Experiment Tracker (tracker.*):",
+        "  tracker.run_name=<str>                Custom W&B run name (null = auto)",
+        "  tracker.group=<str>                   W&B group (null = cls-<model> / color-<enc>)",
+        "  tracker.tags=[t1,t2]                  Extra W&B tags merged with auto tags",
+        "  tracker.notes=<str>                   Optional W&B run notes",
+        "  tracker.log_test_to_run=<bool>        Attach test/* metrics to training run (true)",
         "",
         "Common commands:",
         "  python src/cli.py model_name=convnext training.epochs=20",
@@ -195,6 +216,18 @@ def review_config(cfg: DictConfig) -> None:
     print("  Experiment Tracker (W&B):")
     print(f"    Entity       : {tracker_cfg.get('entity', 'N/A')}")
     print(f"    Project      : {tracker_cfg.get('project', 'N/A')}")
+    explicit_name = tracker_cfg.get("run_name")
+    run_name_display = (
+        str(explicit_name)
+        if explicit_name is not None and str(explicit_name).strip()
+        else f"{build_run_name(cfg)}  (auto)"
+    )
+    print(f"    Run Name     : {run_name_display}")
+    print(f"    Group        : {build_run_group(cfg)}")
+    print(f"    Tags         : {build_run_tags(cfg)}")
+    if tracker_cfg.get("notes"):
+        print(f"    Notes        : {tracker_cfg.get('notes')}")
+    print(f"    Log Test->Run: {tracker_cfg.get('log_test_to_run', True)}  [true | false]")
     print(f"{sep}")
     print("Tip: Override any setting via key=value (e.g. task=colorization colorization.loss=mse).")
     print("     Run 'python src/cli.py --options' or '--help' to see all valid options.\n")
@@ -210,11 +243,31 @@ def confirm_execution(prompt: str = "Proceed with this configuration? [y/N]: ") 
     return response in ("y", "yes")
 
 
+def _resolve_resume_run_id(
+    section_cfg: Union[Dict[str, Any], DictConfig],
+    default_ckpt_dir: str,
+) -> Optional[str]:
+    resume_from = section_cfg.get("resume_from")
+    if not resume_from:
+        return None
+    ckpt_dir = section_cfg.get("checkpoint_dir", default_ckpt_dir)
+    if isinstance(resume_from, bool) and ckpt_dir is None:
+        return None
+    ckpt_path = resolve_checkpoint_path(resume_from, ckpt_dir)
+    return peek_checkpoint_run_id(ckpt_path)
+
+
 def _run_train(cfg: DictConfig) -> None:
     model = ModelFactory.create_model(cfg)
     train_loader, val_loader = create_dataloaders(cfg)
     opt = OptimizerFactory.create_optimizer(model=model, cfg=cfg.training)
-    start_run(cfg, job_type="train")
+    resumed_run_id = _resolve_resume_run_id(cfg.training, "outputs/checkpoints")
+    start_run(
+        cfg,
+        job_type="train",
+        run_id=resumed_run_id,
+        resume="allow" if resumed_run_id else None,
+    )
     try:
         train(
             model=model,
@@ -231,7 +284,7 @@ def _run_tune(cfg: DictConfig) -> None:
     train_loader, val_loader = create_dataloaders(cfg)
 
     def _sweep_trial() -> None:
-        with sweep_trial() as sweep_cfg:
+        with sweep_trial(cfg) as sweep_cfg:
             trial_model = ModelFactory.create_model(cfg)
             trial_train_cfg = {
                 **cfg.training,
@@ -294,7 +347,13 @@ def _run_colorization_train(cfg: DictConfig) -> None:
     model = build_colorization_model(cfg, device=device)
     train_loader, val_loader = create_colorization_dataloaders(cfg)
     opt = OptimizerFactory.create_optimizer(model=model, cfg=color_cfg)
-    start_run(cfg, job_type="colorization-train")
+    resumed_run_id = _resolve_resume_run_id(color_cfg, "outputs/checkpoints/colorization")
+    start_run(
+        cfg,
+        job_type="colorization-train",
+        run_id=resumed_run_id,
+        resume="allow" if resumed_run_id else None,
+    )
     try:
         train_colorization(
             model=model,

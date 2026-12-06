@@ -170,6 +170,17 @@ uv run --extra cpu python src/cli.py run_mode=test artifact_name=feathercam/feat
 
 ---
 
+### Experiment Tracking Hygiene (W&B)
+Runs automatically get structured names (e.g. `cls-convnext-adamw-lr1e-3-ep10-20261206-2000` or `color-convnext-frozen-l1-lr1e-3-ep20-20261206-2000`), groups (`cls-<model>` / `color-<encoder>`), and tags. Resuming from a checkpoint (`resume_from=true`) automatically resumes the same W&B run ID, and running `run_mode=test` attaches `test/*` metrics onto the originating training run's summary (`tracker.log_test_to_run=true`).
+
+Customize metadata per run via Hydra overrides:
+
+```bash
+uv run --extra cpu python src/cli.py model_name=convnext tracker.run_name=convnext-baseline tracker.tags='[baseline,cub200]' tracker.notes="Baseline ConvNeXt run"
+```
+
+---
+
 ### E. Image Colorization (Task 2.1 — ConvNeXt U-Net in CIE Lab)
 
 Trains a U-Net decoder over the W&B fine-tuned `convnext` encoder (`convnext-weights:latest`) to predict `(a, b)` chrominance channels from lightness `L`:

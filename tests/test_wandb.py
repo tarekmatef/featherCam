@@ -24,7 +24,7 @@ def test_wandb_training_and_model_reload():
         )
 
     entity = cfg.tracker.entity
-    project = cfg.tracker.project
+    project = f"{cfg.tracker.project}-tests"
 
     model = ModelFactory.create_model(cfg)
     optimizer = OptimizerFactory.create_optimizer(model, cfg.training)
@@ -38,6 +38,8 @@ def test_wandb_training_and_model_reload():
         entity=entity,
         project=project,
         name="pytest-wandb-weights-verification",
+        group="pytest",
+        tags=["pytest", "automated-test"],
         job_type="test",
         config={
             "model_name": cfg.model_name,
