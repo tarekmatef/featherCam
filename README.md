@@ -23,26 +23,36 @@ featherCam/
 ├── uv.lock                       # Reproducible lockfile across CPU and CUDA environments
 ├── config/
 │   ├── main.yaml                 # Top-level Hydra configuration
+│   ├── colorization/colorization.yaml # Colorization encoder, loss, and viz settings
 │   ├── data/cub200.yaml          # Dataset & stratified split settings
 │   ├── tracker/wandb.yaml        # W&B entity and project settings
 │   └── training/training.yaml    # Optimizer, checkpointing, early stopping, and sweep settings
 ├── src/
-│   ├── cli.py                    # Main CLI entrypoint (train, tune, validate, test)
+│   ├── cli.py                    # Main CLI entrypoint (classification & colorization)
 │   ├── config_utils.py           # Config section, device, and checkpoint path helpers
-│   ├── data/cub200.py            # CUB-200-2011 downloader, Dataset, and DataLoaders
+│   ├── data/
+│   │   ├── color_space.py        # Pure-PyTorch CIE Lab <-> sRGB conversions
+│   │   ├── colorization.py       # CUB-200 Lab (L -> ab) Dataset and DataLoaders
+│   │   └── cub200.py             # CUB-200-2011 downloader, Dataset, and DataLoaders
 │   ├── evaluation/
-│   │   └── evaluator.py          # Held-out test evaluation from checkpoints or W&B artifacts
+│   │   ├── colorization_metrics.py # PSNR, MAE, test evaluation, and single-image predict
+│   │   └── evaluator.py          # Classification test evaluation from checkpoints or W&B artifacts
 │   ├── models/
+│   │   ├── colorizer.py          # ConvNeXt U-Net colorization model
 │   │   ├── customcnn.py          # FeatherNext / FeatherCam / MockFeatherCam architectures
 │   │   └── factory.py            # ModelFactory registry
 │   ├── tracking/
-│   │   └── wandb_tracker.py      # Centralized W&B runs, metrics, sweeps, and artifacts
-│   └── training/
-│       ├── checkpoint.py         # Atomic checkpoint save/load utilities
-│       ├── early_stopping.py     # EarlyStopping monitor & best-weight restoration
-│       ├── optimizer.py          # OptimizerFactory with split head/backbone LRs
-│       └── trainer.py            # Training & validation epoch loops
+│   │   └── wandb_tracker.py      # Centralized W&B runs, metrics, images, sweeps, and artifacts
+│   ├── training/
+│   │   ├── checkpoint.py         # Atomic checkpoint save/load utilities
+│   │   ├── colorization_trainer.py # Colorization training loop, loss & W&B visualization
+│   │   ├── early_stopping.py     # EarlyStopping monitor & best-weight restoration
+│   │   ├── optimizer.py          # OptimizerFactory with split head/decoder vs backbone LRs
+│   │   └── trainer.py            # Classification training & validation epoch loops
+│   └── visualization/
+│       └── colorization_viz.py   # Side-by-side grayscale/predicted/ground-truth grids
 └── tests/
+    ├── test_colorization.py      # Unit tests for Lab conversion, U-Net colorizer, metrics, and CLI
     ├── test_factory.py           # Unit tests for models, dataloaders, checkpointing, and evaluation
     ├── test_modules.py           # Unit tests for config helpers, factories, tracking, evaluator, and CLI
     └── test_wandb.py             # End-to-end W&B artifact upload/reload test
@@ -160,10 +170,33 @@ uv run --extra cpu python src/cli.py run_mode=test artifact_name=feathercam/feat
 
 ---
 
+### E. Image Colorization (Task 2.1 — ConvNeXt U-Net in CIE Lab)
+
+Trains a U-Net decoder over the W&B fine-tuned `convnext` encoder (`convnext-weights:latest`) to predict `(a, b)` chrominance channels from lightness `L`:
+
+```bash
+# Stage 1: Train decoder with frozen ConvNeXt encoder (default L1 loss, 20 epochs)
+uv run --extra cpu python src/cli.py task=colorization
+
+# Resume / Stage 2: Unfreeze encoder for low-LR fine-tuning
+uv run --extra cpu python src/cli.py task=colorization colorization.freeze_encoder=false colorization.resume_from=true colorization.epochs=30
+
+# Loss ablation (L1 vs MSE)
+uv run --extra cpu python src/cli.py task=colorization colorization.loss=mse
+
+# Evaluate trained colorizer on the held-out CUB-200 test set (PSNR, MAE)
+uv run --extra cpu python src/cli.py task=colorization run_mode=test
+
+# Single-image inference (writes colorized PNG + side-by-side comparison PNG)
+uv run --extra cpu python src/cli.py task=colorization run_mode=predict image_path=path/to/bird.jpg output_path=outputs/bird_colorized.png
+```
+
+---
+
 ## 4. Running Unit Tests
 
 Run the offline test suite with `pytest`:
 
 ```bash
-uv run --extra cpu pytest tests/test_factory.py tests/test_modules.py -v
+uv run --extra cpu pytest tests/test_factory.py tests/test_modules.py tests/test_colorization.py -v
 ```
