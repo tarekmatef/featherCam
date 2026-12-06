@@ -23,7 +23,12 @@ class EarlyStopping:
         self.min_delta = float(min_delta)
         self.monitor = str(monitor).strip()
         if mode is None:
-            self.mode = "max" if "acc" in self.monitor else "min"
+            lowered = self.monitor.lower()
+            self.mode = (
+                "max"
+                if any(token in lowered for token in ("acc", "psnr", "ssim", "bleu", "rouge"))
+                else "min"
+            )
         else:
             self.mode = str(mode).strip().lower()
         if self.mode not in ("min", "max"):
