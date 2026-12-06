@@ -10,7 +10,12 @@ from src.config_utils import (
     resolve_checkpoint_path,
     resolve_device,
 )
-from src.tracking.wandb_tracker import load_model_from_wandb, resolve_artifact_ref
+from src.tracking.wandb_tracker import (
+    get_artifact_run_id,
+    load_model_from_wandb,
+    log_summary_to_run,
+    resolve_artifact_ref,
+)
 from src.training.checkpoint import load_checkpoint
 from src.training.trainer import validate
 
@@ -39,6 +44,7 @@ def evaluate_on_test(
         if is_mapping_config(cfg)
         else None
     )
+    source_run_id: Optional[str] = None
     if resume_from:
         ckpt_dir = train_cfg.get("checkpoint_dir", "outputs/checkpoints")
         ckpt_path = resolve_checkpoint_path(
@@ -46,13 +52,18 @@ def evaluate_on_test(
             ckpt_dir,
             default_filename="best_checkpoint.pt",
         )
-        load_checkpoint(filepath=ckpt_path, model=model, device=resolved_device)
+        ckpt = load_checkpoint(filepath=ckpt_path, model=model, device=resolved_device)
         source_label = str(ckpt_path)
+        raw_run_id = ckpt.get("wandb_run_id") if isinstance(ckpt, dict) else None
+        if raw_run_id is not None and str(raw_run_id).strip():
+            source_run_id = str(raw_run_id).strip()
     else:
         artifact_ref = resolve_artifact_ref(cfg, artifact_name=artifact_name)
         loader = _load_wandb_fn or load_model_from_wandb
         loader(model=model, artifact_ref=artifact_ref, device=resolved_device)
         source_label = artifact_ref
+        if loader is load_model_from_wandb:
+            source_run_id = get_artifact_run_id(artifact_ref)
 
     test_loss, test_acc = validate(
         model=model,
@@ -61,4 +72,18 @@ def evaluate_on_test(
         device=resolved_device,
     )
     print(f"Test Evaluation ({source_label}) -> Test Loss: {test_loss:.4f} | Test Acc: {test_acc:.4f}")
+
+    tracker_cfg = get_section(cfg, "tracker")
+    if bool(tracker_cfg.get("log_test_to_run", True)) and source_run_id:
+        if log_summary_to_run(
+            cfg=cfg,
+            run_id=source_run_id,
+            summary_metrics={
+                "test/loss": test_loss,
+                "test/acc": test_acc,
+                "test/source": source_label,
+            },
+        ):
+            print(f"Attached test metrics to W&B training run '{source_run_id}'.")
+
     return test_loss, test_acc

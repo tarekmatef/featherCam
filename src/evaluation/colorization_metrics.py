@@ -14,7 +14,12 @@ from src.config_utils import (
 )
 from src.data.color_space import lab_norm_to_rgb
 from src.data.colorization import load_image_for_colorization
-from src.tracking.wandb_tracker import load_model_from_wandb, resolve_artifact_ref
+from src.tracking.wandb_tracker import (
+    get_artifact_run_id,
+    load_model_from_wandb,
+    log_summary_to_run,
+    resolve_artifact_ref,
+)
 from src.training.checkpoint import load_checkpoint
 from src.visualization.colorization_viz import save_colorized_prediction
 
@@ -96,7 +101,7 @@ def _load_colorization_weights(
     artifact_name: Optional[str],
     device: torch.device,
     _load_wandb_fn: Optional[Callable[..., nn.Module]] = None,
-) -> str:
+) -> Tuple[str, Optional[str]]:
     color_cfg = get_section(cfg, "colorization")
     resume_from = (
         color_cfg.get("resume_from", cfg.get("resume_from", None))
@@ -110,8 +115,10 @@ def _load_colorization_weights(
             ckpt_dir,
             default_filename="best_checkpoint.pt",
         )
-        load_checkpoint(filepath=ckpt_path, model=model, device=device)
-        return str(ckpt_path)
+        ckpt = load_checkpoint(filepath=ckpt_path, model=model, device=device)
+        raw_run_id = ckpt.get("wandb_run_id") if isinstance(ckpt, dict) else None
+        run_id = str(raw_run_id).strip() if raw_run_id is not None and str(raw_run_id).strip() else None
+        return str(ckpt_path), run_id
 
     resolved_name = artifact_name
     if resolved_name is None and is_mapping_config(cfg):
@@ -123,7 +130,8 @@ def _load_colorization_weights(
     artifact_ref = resolve_artifact_ref(cfg, artifact_name=resolved_name)
     loader = _load_wandb_fn or load_model_from_wandb
     loader(model=model, artifact_ref=artifact_ref, device=device)
-    return artifact_ref
+    run_id = get_artifact_run_id(artifact_ref) if loader is load_model_from_wandb else None
+    return artifact_ref, run_id
 
 
 def evaluate_colorization_on_test(
@@ -145,7 +153,7 @@ def evaluate_colorization_on_test(
     if criterion is None:
         criterion = nn.L1Loss()
 
-    source_label = _load_colorization_weights(
+    source_label, source_run_id = _load_colorization_weights(
         model=model,
         cfg=cfg,
         artifact_name=artifact_name,
@@ -162,6 +170,21 @@ def evaluate_colorization_on_test(
         f"Colorization Test ({source_label}) -> "
         f"Loss: {metrics['loss']:.4f} | PSNR: {metrics['psnr']:.2f} dB | MAE: {metrics['mae']:.4f}"
     )
+
+    tracker_cfg = get_section(cfg, "tracker")
+    if bool(tracker_cfg.get("log_test_to_run", True)) and source_run_id:
+        if log_summary_to_run(
+            cfg=cfg,
+            run_id=source_run_id,
+            summary_metrics={
+                "test/loss": metrics["loss"],
+                "test/psnr": metrics["psnr"],
+                "test/mae": metrics["mae"],
+                "test/source": source_label,
+            },
+        ):
+            print(f"Attached colorization test metrics to W&B training run '{source_run_id}'.")
+
     return metrics
 
 
@@ -184,7 +207,7 @@ def predict_colorization_image(
     model.to(resolved_device)
 
     if load_weights:
-        _load_colorization_weights(
+        _, _ = _load_colorization_weights(
             model=model,
             cfg=cfg,
             artifact_name=artifact_name,
