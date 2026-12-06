@@ -33,6 +33,7 @@ from src.training.colorization_trainer import (
     train_colorization,
 )
 from src.training.optimizer import OptimizerFactory
+from src.visualization.colorization_viz import save_colorized_prediction
 
 
 def _create_synthetic_cub_dir(root: Path) -> Path:
@@ -291,6 +292,18 @@ def test_colorization_metrics_eval_and_predict(tmp_path):
     )
     assert out_path.exists()
     assert comp_path.exists()
+    with Image.open(comp_path) as comp_img:
+        assert comp_img.width > comp_img.height * 2
+
+    # Verify save_colorized_prediction without target_rgb remains supported
+    comp_2panel = tmp_path / "out" / "bird_2panel.png"
+    _, comp_2_path = save_colorized_prediction(
+        l_norm=torch.rand(1, 32, 32),
+        pred_ab=torch.rand(2, 32, 32) * 2 - 1,
+        output_path=tmp_path / "out" / "bird_only.png",
+        comparison_path=comp_2panel,
+    )
+    assert comp_2_path.exists()
 
 
 def test_cli_colorization_review_and_errors(capsys):

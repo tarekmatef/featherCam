@@ -1,5 +1,9 @@
+import os
 from pathlib import Path
 from typing import Optional, Tuple, Union
+
+# Override Colab/Jupyter inline MPLBACKEND before importing matplotlib into an isolated venv
+os.environ["MPLBACKEND"] = "Agg"
 
 import matplotlib
 matplotlib.use("Agg")
@@ -67,9 +71,11 @@ def save_colorized_prediction(
     pred_ab: torch.Tensor,
     output_path: Union[str, Path],
     comparison_path: Optional[Union[str, Path]] = None,
+    target_rgb: Optional[torch.Tensor] = None,
 ) -> Tuple[Path, Optional[Path]]:
     """
-    Save a single colorized prediction image and an optional side-by-side comparison plot.
+    Save a single colorized prediction image and an optional side-by-side comparison plot
+    (including `Original / Target` when `target_rgb` is provided).
     """
     l_single = l_norm.squeeze(0) if l_norm.ndim == 4 else l_norm
     ab_single = pred_ab.squeeze(0) if pred_ab.ndim == 4 else pred_ab
@@ -86,15 +92,23 @@ def save_colorized_prediction(
         comp_path = Path(comparison_path)
         comp_path.parent.mkdir(parents=True, exist_ok=True)
 
-        fig, axes = plt.subplots(1, 2, figsize=(8, 4))
+        ncols = 3 if target_rgb is not None else 2
+        fig, axes = plt.subplots(1, ncols, figsize=(4 * ncols, 4))
         gray_img = l_single[0].detach().cpu().clamp(0.0, 1.0).numpy()
         axes[0].imshow(gray_img, cmap="gray", vmin=0.0, vmax=1.0)
         axes[0].set_title("Grayscale Input")
         axes[0].axis("off")
 
         axes[1].imshow(rgb_uint8)
-        axes[1].set_title("Colorized Output")
+        axes[1].set_title("Predicted Color" if target_rgb is not None else "Colorized Output")
         axes[1].axis("off")
+
+        if target_rgb is not None:
+            target_single = target_rgb.squeeze(0) if target_rgb.ndim == 4 else target_rgb
+            target_uint8 = _tensor_to_uint8_hwc(target_single).numpy()
+            axes[2].imshow(target_uint8)
+            axes[2].set_title("Original / Target")
+            axes[2].axis("off")
 
         fig.tight_layout()
         fig.savefig(comp_path, dpi=150, bbox_inches="tight")

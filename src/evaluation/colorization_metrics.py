@@ -217,7 +217,7 @@ def predict_colorization_image(
 
     data_cfg = get_section(cfg, "data")
     image_size = int(data_cfg.get("image_size", 224))
-    l_norm, _ = load_image_for_colorization(image_path=image_path, image_size=image_size)
+    l_norm, target_rgb = load_image_for_colorization(image_path=image_path, image_size=image_size)
 
     model.eval()
     pred_ab = model(l_norm.unsqueeze(0).to(resolved_device))[0].cpu()
@@ -229,6 +229,7 @@ def predict_colorization_image(
         pred_ab=pred_ab,
         output_path=out_target,
         comparison_path=comp_target,
+        target_rgb=target_rgb,
     )
     print(f"Saved colorized image to '{out_path}' and comparison grid to '{comp_path}'.")
     return out_path, comp_path
