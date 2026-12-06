@@ -5,7 +5,7 @@ from torch import nn
 from torch.optim import SGD, Adam, AdamW, Optimizer, RMSprop
 
 
-HEAD_PARAM_PREFIXES: Tuple[str, ...] = ("head.", "fc.", "classifier.")
+HEAD_PARAM_PREFIXES: Tuple[str, ...] = ("head.", "fc.", "classifier.", "decoder.")
 
 
 def _split_param_groups(
