@@ -18,6 +18,9 @@ Fine-grained bird species classification on the **Caltech-UCSD Birds-200-2011 (C
 
 ```text
 featherCam/
+├── .python-version               # Pinned Python version (3.12) for uv
+├── pyproject.toml                # Project dependencies, cpu/cu126 extras, and pytest config
+├── uv.lock                       # Reproducible lockfile across CPU and CUDA environments
 ├── config/
 │   ├── main.yaml                 # Top-level Hydra configuration
 │   ├── data/cub200.yaml          # Dataset & stratified split settings
@@ -49,17 +52,37 @@ featherCam/
 
 ## 1. Environment Setup
 
-Create a virtual or Conda environment and install the required dependencies:
+This project uses [`uv`](https://docs.astral.sh/uv/) for dependency management (`pyproject.toml` + `uv.lock`) with mutually exclusive PyTorch extras:
+- `cpu`: CPU-only PyTorch wheels for local development/testing.
+- `cu126`: CUDA 12.6 PyTorch wheels for NVIDIA GPUs (e.g., Google Colab).
+
+Install `uv` if it is not already installed:
 
 ```bash
-conda create -n feathercam python=3.11 -y
-conda activate feathercam
-pip install -r requirements.txt
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-> **GPU Note**: `requirements.txt` defaults to the CPU PyTorch wheel index. For CUDA GPUs, update `--extra-index-url` in `requirements.txt` (e.g. `https://download.pytorch.org/whl/cu124`) before installing.
+### Local Machine (CPU)
 
-Configure your Weights & Biases API key in a `.env` file at the repository root (or run `wandb login`):
+```bash
+uv sync --extra cpu
+```
+
+Run commands with `uv run --extra cpu ...` (or activate `.venv/bin/activate` and run `python ...` directly).
+
+> **Important**: Always pass `--extra cpu` (or `--no-sync` after syncing once) when invoking `uv run` locally—running `uv run` without `--extra` will re-sync `.venv` without the `cpu` extra.
+
+### Google Colab (NVIDIA GPU)
+
+In a Colab notebook with a GPU runtime (`T4` / `L4` / `A100`), install `uv` and sync the CUDA 12.6 extra (`--no-dev` skips `pytest`):
+
+```bash
+!pip install -q uv
+!uv sync --extra cu126 --no-dev
+!uv run --extra cu126 --no-dev python src/cli.py
+```
+
+Configure your Weights & Biases API key in a `.env` file at the repository root (or run `uv run --no-sync wandb login`):
 
 ```bash
 echo "WANDB_API_KEY=your_wandb_api_key_here" > .env
@@ -72,26 +95,26 @@ echo "WANDB_API_KEY=your_wandb_api_key_here" > .env
 The CUB-200-2011 dataset is downloaded and extracted automatically into `data/CUB_200_2011` when `data.download=true` (the default). You can also download it manually beforehand:
 
 ```bash
-python src/data/cub200.py --data-dir data
+uv run --extra cpu python src/data/cub200.py --data-dir data
 ```
 
 ---
 
 ## 3. Replicating Experiments
 
-All commands use Hydra CLI overrides through `src/cli.py`. Before execution starts, the CLI displays a summary of the configuration and prompts for confirmation (`[y/N]`).
+All commands use Hydra CLI overrides through `src/cli.py`. Before execution starts, the CLI displays a summary of the configuration and prompts for confirmation (`[y/N]`). Replace `--extra cpu` with `--extra cu126 --no-dev` when running on an NVIDIA GPU machine such as Google Colab.
 
 ### A. Train a Model
 Train `custom_cnn` with the default configuration (`AdamW`, `lr=1e-4`, `weight_decay=0.01`, `batch_size=32`, `epochs=10`, early stopping `patience=5`):
 
 ```bash
-python src/cli.py
+uv run --extra cpu python src/cli.py
 ```
 
 Override any hyperparameter from the command line:
 
 ```bash
-python src/cli.py training.epochs=30 training.lr=0.0005 training.batch_size=64
+uv run --extra cpu python src/cli.py training.epochs=30 training.lr=0.0005 training.batch_size=64
 ```
 
 At the end of training:
@@ -102,45 +125,45 @@ At the end of training:
 To recover from an interrupted run or continue training for more epochs from `outputs/checkpoints/latest_checkpoint.pt`:
 
 ```bash
-python src/cli.py training.resume_from=true training.epochs=20
+uv run --extra cpu python src/cli.py training.resume_from=true training.epochs=20
 ```
 
 Or specify an explicit checkpoint file path (such as `best_checkpoint.pt` or a custom path):
 
 ```bash
-python src/cli.py training.resume_from=outputs/checkpoints/best_checkpoint.pt training.epochs=25
+uv run --extra cpu python src/cli.py training.resume_from=outputs/checkpoints/best_checkpoint.pt training.epochs=25
 ```
 
 ### C. Hyperparameter Tuning (W&B Sweeps)
 Run Bayesian hyperparameter tuning over `lr` (`[1e-5, 1e-2]`) and `weight_decay` (`[1e-5, 1e-1]`) to minimize `val/loss`:
 
 ```bash
-python src/cli.py run_mode=tune training.sweep_count=10
+uv run --extra cpu python src/cli.py run_mode=tune training.sweep_count=10
 ```
 
 ### D. Evaluate a Model from W&B on the Held-Out Test Set
 Evaluate the latest trained model artifact for `model_name` on the official CUB-200-2011 test split (`is_train == 0`):
 
 ```bash
-python src/cli.py run_mode=test model_name=custom_cnn
+uv run --extra cpu python src/cli.py run_mode=test model_name=custom_cnn
 ```
 
 To pick a specific model artifact name or version from W&B:
 
 ```bash
 # By short artifact name (resolves to <entity>/<project>/<artifact_name>:latest)
-python src/cli.py run_mode=test artifact_name=custom_cnn-weights:v2
+uv run --extra cpu python src/cli.py run_mode=test artifact_name=custom_cnn-weights:v2
 
 # Or by full W&B artifact path
-python src/cli.py run_mode=test artifact_name=feathercam/feathercam-cnn/custom_cnn-weights:latest
+uv run --extra cpu python src/cli.py run_mode=test artifact_name=feathercam/feathercam-cnn/custom_cnn-weights:latest
 ```
 
 ---
 
 ## 4. Running Unit Tests
 
-Run the test suite with `pytest`:
+Run the offline test suite with `pytest`:
 
 ```bash
-pytest tests/test_factory.py
+uv run --extra cpu pytest tests/test_factory.py tests/test_modules.py -v
 ```
