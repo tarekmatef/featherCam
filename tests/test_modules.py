@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from src.cli import dispatch_run_mode, review_config
+from src.cli import dispatch_run_mode, format_options_help, review_config
 from src.config_utils import (
     get_section,
     resolve_checkpoint_path,
@@ -166,3 +166,22 @@ def test_cli_review_config_and_invalid_run_mode(capsys):
 
     with pytest.raises(ValueError, match="Unsupported run_mode"):
         dispatch_run_mode(bad_cfg)
+
+
+def test_cli_options_help_and_inline_choices(capsys):
+    help_text = format_options_help()
+    assert "FeatherCam CLI Options Guide" in help_text
+    assert "classification | colorization" in help_text
+    assert "custom_cnn | convnext | mock" in help_text
+    assert "adam | adamw | sgd | rmsprop" in help_text
+    assert "l1 | smooth_l1 | mse" in help_text
+    assert "key=value" in help_text
+
+    with initialize(version_base=None, config_path="../config"):
+        cfg = compose(config_name="main")
+
+    review_config(cfg)
+    captured = capsys.readouterr().out
+    assert "[classification | colorization]" in captured
+    assert "[custom_cnn | convnext | mock]" in captured
+    assert "--options" in captured

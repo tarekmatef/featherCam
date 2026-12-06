@@ -1,6 +1,6 @@
 from pathlib import Path
 import sys
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Tuple
 
 from dotenv import load_dotenv
 import hydra
@@ -34,20 +34,85 @@ from src.training.colorization_trainer import (
 from src.training.optimizer import OptimizerFactory
 from src.training.trainer import train, validate
 
+COLORIZATION_ENCODERS: Tuple[str, ...] = ("convnext", "mock")
+COLORIZATION_ENCODER_SOURCES: Tuple[str, ...] = ("wandb", "checkpoint", "pretrained", "none")
+COLORIZATION_LOSSES: Tuple[str, ...] = ("l1", "smooth_l1", "mse")
 
-def _print_early_stopping_summary(es_cfg: Any) -> None:
+
+def format_options_help() -> str:
+    """Return a readable summary of valid CLI options and Hydra override examples."""
+    tasks = " | ".join(_TASK_HANDLERS.keys())
+    models = " | ".join(ModelFactory.available_models())
+    optimizers = " | ".join(OptimizerFactory.available_optimizers())
+    enc_names = " | ".join(COLORIZATION_ENCODERS)
+    enc_sources = " | ".join(COLORIZATION_ENCODER_SOURCES)
+    losses = " | ".join(COLORIZATION_LOSSES)
+
+    lines = [
+        "=" * 64,
+        "                 FeatherCam CLI Options Guide",
+        "=" * 64,
+        "How to change any option:",
+        "  Pass Hydra overrides as key=value arguments after src/cli.py.",
+        "  Example: python src/cli.py task=colorization colorization.loss=mse",
+        "",
+        "Top-level overrides:",
+        f"  task=<val>            {tasks}",
+        "  run_mode=<val>        classification: train | tune | validate | test",
+        "                        colorization:   train | validate | test | predict",
+        f"  model_name=<val>      {models}   (classification)",
+        "  artifact_name=<ref>   W&B artifact name/ref   (test / predict)",
+        "  image_path=<path>     Input image path        (colorization predict)",
+        "  output_path=<path>    Output image path       (colorization predict)",
+        "",
+        "Classification overrides (task=classification):",
+        f"  training.optimizer=<val>              {optimizers}",
+        "  training.lr=<float>                   Head learning rate (default: 0.001)",
+        "  training.backbone_lr=<float>          Backbone learning rate (default: 1e-5)",
+        "  training.epochs=<int>                 Number of epochs (default: 10)",
+        "  training.batch_size=<int>             Batch size (default: 32)",
+        "  training.resume_from=<bool|path>      null | true | <path/to/ckpt.pt>",
+        "  training.early_stopping.monitor=<m>   val_loss | val_acc",
+        "",
+        "Colorization overrides (task=colorization):",
+        f"  colorization.encoder_name=<val>       {enc_names}",
+        f"  colorization.encoder_source=<val>     {enc_sources}",
+        "  colorization.encoder_artifact=<ref>   e.g. convnext-weights:latest",
+        "  colorization.freeze_encoder=<bool>    true (decoder only) | false (fine-tune)",
+        f"  colorization.loss=<val>               {losses}",
+        f"  colorization.optimizer=<val>          {optimizers}",
+        "  colorization.lr=<float>               Decoder LR (default: 0.001)",
+        "  colorization.backbone_lr=<float>      Unfrozen encoder LR (default: 1e-5)",
+        "  colorization.epochs=<int>             Number of epochs (default: 20)",
+        "  colorization.batch_size=<int>         Batch size (default: 32)",
+        "  colorization.resume_from=<bool|path>  null | true | <path/to/ckpt.pt>",
+        "  colorization.early_stopping.monitor   val_loss | val_psnr | val_mae",
+        "",
+        "Common commands:",
+        "  python src/cli.py model_name=convnext training.epochs=20",
+        "  python src/cli.py task=colorization",
+        "  python src/cli.py task=colorization colorization.freeze_encoder=false colorization.resume_from=true",
+        "  python src/cli.py task=colorization run_mode=test",
+        "  python src/cli.py task=colorization run_mode=predict image_path=bird.jpg output_path=out.png",
+        "  python src/cli.py --help              Show active Hydra config & help",
+        "=" * 64,
+    ]
+    return "\n".join(lines)
+
+
+def _print_early_stopping_summary(es_cfg: Any, monitor_choices: str) -> None:
     es_cfg = es_cfg or {}
     if es_cfg.get("enabled", True):
         print(
-            f"    Early Stop   : monitor={es_cfg.get('monitor', 'val_loss')}, "
+            f"    Early Stop   : monitor={es_cfg.get('monitor', 'val_loss')} [{monitor_choices}], "
             f"patience={es_cfg.get('patience', 5)}, min_delta={es_cfg.get('min_delta', 0.0)}"
         )
     else:
-        print("    Early Stop   : disabled")
+        print("    Early Stop   : disabled  [early_stopping.enabled=true|false]")
 
 
 def review_config(cfg: DictConfig) -> None:
-    """Display a structured summary of the active configuration before execution."""
+    """Display a structured summary of the active configuration and valid choices."""
     task = str(cfg.get("task", "classification")).strip().lower()
     run_mode = cfg.get("run_mode", "train")
     model_name = cfg.get("model_name", "custom_cnn")
@@ -59,16 +124,26 @@ def review_config(cfg: DictConfig) -> None:
     device_override = color_cfg.get("device") if task == "colorization" else None
     device = str(resolve_device(cfg, device=device_override))
 
+    task_choices = " | ".join(_TASK_HANDLERS.keys())
+    mode_choices = (
+        "train | validate | test | predict"
+        if task == "colorization"
+        else "train | tune | validate | test"
+    )
+    opt_choices = " | ".join(OptimizerFactory.available_optimizers())
+
     sep = "=" * 55
     print(f"\n{sep}")
     print("           FeatherCam Configuration Review")
     print(sep)
-    print(f"  Task           : {task}")
-    print(f"  Run Mode       : {run_mode}")
+    print(f"  Task           : {task}  [{task_choices}]")
+    print(f"  Run Mode       : {run_mode}  [{mode_choices}]")
     if task == "classification":
-        print(f"  Model          : {model_name}")
+        model_choices = " | ".join(ModelFactory.available_models())
+        print(f"  Model          : {model_name}  [{model_choices}]")
     else:
-        print(f"  Encoder        : {color_cfg.get('encoder_name', 'convnext')}")
+        enc_choices = " | ".join(COLORIZATION_ENCODERS)
+        print(f"  Encoder        : {color_cfg.get('encoder_name', 'convnext')}  [{enc_choices}]")
     print(f"  Device         : {device}")
     print("-" * 55)
     print("  Dataset (CUB-200-2011):")
@@ -81,20 +156,22 @@ def review_config(cfg: DictConfig) -> None:
     print("-" * 55)
 
     if task == "colorization":
+        src_choices = " | ".join(COLORIZATION_ENCODER_SOURCES)
+        loss_choices = " | ".join(COLORIZATION_LOSSES)
         print("  Colorization Hyperparameters:")
-        print(f"    Encoder Src  : {color_cfg.get('encoder_source', 'wandb')}")
+        print(f"    Encoder Src  : {color_cfg.get('encoder_source', 'wandb')}  [{src_choices}]")
         print(f"    Enc Artifact : {color_cfg.get('encoder_artifact', 'convnext-weights:latest')}")
-        print(f"    Freeze Enc   : {color_cfg.get('freeze_encoder', True)}")
-        print(f"    Loss         : {color_cfg.get('loss', 'l1')}")
-        print(f"    Optimizer    : {color_cfg.get('optimizer', 'AdamW')}")
+        print(f"    Freeze Enc   : {color_cfg.get('freeze_encoder', True)}  [true | false]")
+        print(f"    Loss         : {color_cfg.get('loss', 'l1')}  [{loss_choices}]")
+        print(f"    Optimizer    : {color_cfg.get('optimizer', 'AdamW')}  [{opt_choices}]")
         print(f"    Decoder LR   : {color_cfg.get('lr', 0.001)}")
         print(f"    Backbone LR  : {color_cfg.get('backbone_lr', 1e-5)}")
         print(f"    Weight Decay : {color_cfg.get('weight_decay', 1e-4)}")
         print(f"    Epochs       : {color_cfg.get('epochs', 20)}")
         print(f"    Batch Size   : {color_cfg.get('batch_size', 32)}")
         print(f"    Checkpoint   : {color_cfg.get('checkpoint_dir', 'outputs/checkpoints/colorization')}")
-        print(f"    Resume From  : {color_cfg.get('resume_from', None)}")
-        _print_early_stopping_summary(color_cfg.get("early_stopping", {}))
+        print(f"    Resume From  : {color_cfg.get('resume_from', None)}  [null | true | <path.pt>]")
+        _print_early_stopping_summary(color_cfg.get("early_stopping", {}), "val_loss | val_psnr | val_mae")
         print(f"    Viz Dir      : {color_cfg.get('viz_dir', 'outputs/colorization')}")
         if cfg.get("image_path"):
             print(f"    Image Path   : {cfg.get('image_path')}")
@@ -102,7 +179,7 @@ def review_config(cfg: DictConfig) -> None:
             print(f"    Output Path  : {cfg.get('output_path')}")
     else:
         print("  Training Hyperparameters:")
-        print(f"    Optimizer    : {train_cfg.get('optimizer', 'N/A')}")
+        print(f"    Optimizer    : {train_cfg.get('optimizer', 'N/A')}  [{opt_choices}]")
         print(f"    Head LR      : {train_cfg.get('lr', 'N/A')}")
         print(f"    Backbone LR  : {train_cfg.get('backbone_lr', 1e-5)}")
         print(f"    Weight Decay : {train_cfg.get('weight_decay', 'N/A')}")
@@ -111,14 +188,16 @@ def review_config(cfg: DictConfig) -> None:
         print(f"    Epochs       : {train_cfg.get('epochs', 'N/A')}")
         print(f"    Batch Size   : {train_cfg.get('batch_size', 'N/A')}")
         print(f"    Checkpoint   : {train_cfg.get('checkpoint_dir', 'outputs/checkpoints')}")
-        print(f"    Resume From  : {train_cfg.get('resume_from', None)}")
-        _print_early_stopping_summary(train_cfg.get("early_stopping", {}))
+        print(f"    Resume From  : {train_cfg.get('resume_from', None)}  [null | true | <path.pt>]")
+        _print_early_stopping_summary(train_cfg.get("early_stopping", {}), "val_loss | val_acc")
 
     print("-" * 55)
     print("  Experiment Tracker (W&B):")
     print(f"    Entity       : {tracker_cfg.get('entity', 'N/A')}")
     print(f"    Project      : {tracker_cfg.get('project', 'N/A')}")
-    print(f"{sep}\n")
+    print(f"{sep}")
+    print("Tip: Override any setting via key=value (e.g. task=colorization colorization.loss=mse).")
+    print("     Run 'python src/cli.py --options' or '--help' to see all valid options.\n")
 
 
 def confirm_execution(prompt: str = "Proceed with this configuration? [y/N]: ") -> bool:
@@ -267,10 +346,16 @@ def _run_colorization_test(cfg: DictConfig) -> None:
 def _run_colorization_predict(cfg: DictConfig) -> None:
     image_path = cfg.get("image_path")
     if not image_path:
-        raise ValueError("`image_path` must be set when running `task=colorization run_mode=predict`.")
+        raise ValueError(
+            "`image_path` must be set when running `task=colorization run_mode=predict`. "
+            "Hint: python src/cli.py task=colorization run_mode=predict image_path=path/to/bird.jpg"
+        )
 
     color_cfg = get_section(cfg, "colorization")
-    default_out = Path(color_cfg.get("viz_dir", "outputs/colorization")) / f"{Path(str(image_path)).stem}_colorized.png"
+    default_out = (
+        Path(color_cfg.get("viz_dir", "outputs/colorization"))
+        / f"{Path(str(image_path)).stem}_colorized.png"
+    )
     output_path = cfg.get("output_path") or str(default_out)
 
     device = resolve_device(cfg, device=color_cfg.get("device"))
@@ -314,7 +399,8 @@ def dispatch_run_mode(cfg: DictConfig) -> None:
     task = str(cfg.get("task", "classification")).strip().lower()
     if task not in _TASK_HANDLERS:
         raise ValueError(
-            f"Unsupported task: '{task}'. Expected one of {list(_TASK_HANDLERS.keys())}."
+            f"Unsupported task: '{task}'. Expected one of {list(_TASK_HANDLERS.keys())}. "
+            "Hint: python src/cli.py task=colorization run_mode=train (or pass --options)"
         )
 
     run_mode = str(cfg.get("run_mode", "train")).strip().lower()
@@ -322,7 +408,8 @@ def dispatch_run_mode(cfg: DictConfig) -> None:
     if handler is None:
         supported = list(_TASK_HANDLERS[task].keys())
         raise ValueError(
-            f"Unsupported run_mode '{run_mode}' for task '{task}'. Expected one of {supported}."
+            f"Unsupported run_mode '{run_mode}' for task '{task}'. Expected one of {supported}. "
+            f"Hint: python src/cli.py task={task} run_mode={supported[0]} (or pass --options)"
         )
     handler(cfg)
 
@@ -341,5 +428,13 @@ def feathercam(cfg: DictConfig):
     dispatch_run_mode(cfg)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Entry point supporting `--options` / `-o` before Hydra initialization."""
+    if any(arg in ("--options", "-o") for arg in sys.argv[1:]):
+        print(format_options_help())
+        return
     feathercam()
+
+
+if __name__ == "__main__":
+    main()
