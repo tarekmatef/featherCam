@@ -53,10 +53,11 @@ hydra:
         colorization.early_stopping.monitor  val_loss | val_psnr | val_mae
 
       Key captioning.* options (task=captioning):
-        captioning.encoder_name          convnext | mock
+        captioning.encoder_name          convnext | custom_cnn | feathernext | mock
         captioning.encoder_source        wandb | checkpoint | pretrained | none
         captioning.freeze_encoder        true (frozen encoder) | false
-        captioning.decoder_type          lstm
+        captioning.decoder_type          lstm | transformer
+        captioning.beam_size             1 (greedy) | 3 / 5 (beam search)
         captioning.caption_sampling      random | all
         captioning.optimizer             adam | adamw | sgd | rmsprop
         captioning.lr / epochs / batch_size

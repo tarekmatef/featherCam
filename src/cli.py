@@ -63,7 +63,8 @@ from src.training.trainer import train, validate
 COLORIZATION_ENCODERS: Tuple[str, ...] = ("convnext", "mock")
 COLORIZATION_ENCODER_SOURCES: Tuple[str, ...] = ("wandb", "checkpoint", "pretrained", "none")
 COLORIZATION_LOSSES: Tuple[str, ...] = ("l1", "smooth_l1", "mse")
-CAPTIONING_DECODERS: Tuple[str, ...] = ("lstm",)
+CAPTIONING_ENCODERS: Tuple[str, ...] = ("convnext", "custom_cnn", "feathernext", "mock")
+CAPTIONING_DECODERS: Tuple[str, ...] = ("lstm", "transformer")
 CAPTIONING_SAMPLING: Tuple[str, ...] = ("random", "all")
 
 
@@ -118,10 +119,11 @@ def format_options_help() -> str:
         "  colorization.early_stopping.monitor   val_loss | val_psnr | val_mae",
         "",
         "Captioning overrides (task=captioning):",
-        f"  captioning.encoder_name=<val>         {enc_names}",
+        f"  captioning.encoder_name=<val>         {' | '.join(CAPTIONING_ENCODERS)}",
         f"  captioning.encoder_source=<val>       {enc_sources}",
-        "  captioning.encoder_artifact=<ref>     e.g. convnext-weights:latest",
+        "  captioning.encoder_artifact=<ref>     e.g. convnext-weights:latest | custom_cnn-weights:latest",
         f"  captioning.decoder_type=<val>         {' | '.join(CAPTIONING_DECODERS)}",
+        "  captioning.beam_size=<int>            1 (greedy) | 3 / 5 (beam search)",
         f"  captioning.caption_sampling=<val>     {' | '.join(CAPTIONING_SAMPLING)}",
         "  captioning.freeze_encoder=<bool>      true (frozen) | false",
         f"  captioning.optimizer=<val>            {optimizers}",
@@ -562,6 +564,15 @@ def _run_captioning_validate(cfg: DictConfig) -> None:
         device=device,
     )
     model.to(device)
+    if cap_cfg.get("resume_from"):
+        from src.training.checkpoint import load_checkpoint
+
+        ckpt_path = resolve_checkpoint_path(
+            cap_cfg.get("resume_from"),
+            cap_cfg.get("checkpoint_dir", "outputs/checkpoints/captioning"),
+            default_filename="best_checkpoint.pt",
+        )
+        load_checkpoint(filepath=ckpt_path, model=model, device=device)
     criterion = torch.nn.CrossEntropyLoss(ignore_index=vocab.pad_idx)
     metrics = evaluate_captioning(
         model=model,
@@ -570,6 +581,7 @@ def _run_captioning_validate(cfg: DictConfig) -> None:
         criterion=criterion,
         device=device,
         max_len=int(cap_cfg.get("max_len", 36)),
+        beam_size=int(cap_cfg.get("beam_size", 1)),
     )
     print(
         f"Captioning Validation -> "

@@ -67,15 +67,22 @@ class FeatherNext(nn.Module):
             self.stages.append(nn.Sequential(*layers))
             in_c = out_c
 
+        self.num_features = 2048
         self.pool = nn.AdaptiveAvgPool2d((1, 1))
         self.fc = nn.Linear(2048, num_classes)
 
-    def forward(self, x):
+    def forward_features(self, x: torch.Tensor) -> torch.Tensor:
         x = self.stem(x)
         for stage in self.stages:
             x = stage(x)
+        return x
+
+    def forward_head(self, x: torch.Tensor, pre_logits: bool = False) -> torch.Tensor:
         x = self.pool(x).flatten(1)
-        return self.fc(x)
+        return x if pre_logits else self.fc(x)
+
+    def forward(self, x):
+        return self.forward_head(self.forward_features(x), pre_logits=False)
 
 class FeatherCam(nn.Module):
     def __init__(self, num_classes=200):
@@ -119,20 +126,26 @@ class FeatherCam(nn.Module):
             nn.ReLU(inplace=True),
         )
 
+        self.num_features = 256
         self.gap = nn.AdaptiveAvgPool2d((1, 1))
         self.dropout = nn.Dropout(p=0.3)
         self.fc = nn.Linear(256, num_classes)
 
-    def forward(self, x):
+    def forward_features(self, x: torch.Tensor) -> torch.Tensor:
         x = self.stage1(x)
         x = self.stage2(x)
         x = self.stage3(x)
         x = self.stage4(x)
-        x = self.gap(x)
-        x = torch.flatten(x, 1)
-        x = self.dropout(x)
-        x = self.fc(x)
         return x
+
+    def forward_head(self, x: torch.Tensor, pre_logits: bool = False) -> torch.Tensor:
+        x = torch.flatten(self.gap(x), 1)
+        if pre_logits:
+            return x
+        return self.fc(self.dropout(x))
+
+    def forward(self, x):
+        return self.forward_head(self.forward_features(x), pre_logits=False)
 
 class MockFeatherCam(nn.Module):
     """
