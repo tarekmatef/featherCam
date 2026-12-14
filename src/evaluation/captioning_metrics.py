@@ -236,8 +236,9 @@ def _resolve_captioning_device(
 
 def peek_captioning_vocab(
     cfg: Union[Dict[str, Any], DictConfig],
+    default_filename: str = "best_checkpoint.pt",
 ) -> Optional[CaptionVocabulary]:
-    """Load saved `CaptionVocabulary` from local checkpoint if `resume_from` is set."""
+    """Load saved `CaptionVocabulary` from local checkpoint if `resume_from` is set and exists."""
     cap_cfg = get_section(cfg, "captioning")
     resume_from = (
         cap_cfg.get("resume_from", cfg.get("resume_from", None))
@@ -250,8 +251,10 @@ def peek_captioning_vocab(
     ckpt_path = resolve_checkpoint_path(
         resume_from,
         ckpt_dir,
-        default_filename="best_checkpoint.pt",
+        default_filename=default_filename,
     )
+    if not ckpt_path.exists():
+        return None
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     vocab_dict = ckpt.get("vocab") if isinstance(ckpt, dict) else None
     if isinstance(vocab_dict, dict) and "itos" in vocab_dict:

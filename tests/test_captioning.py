@@ -23,6 +23,7 @@ from src.evaluation.captioning_metrics import (
     compute_corpus_bleu,
     compute_rouge_l,
     evaluate_captioning,
+    peek_captioning_vocab,
     predict_caption_image,
 )
 from src.models.captioner import (
@@ -291,3 +292,20 @@ def test_save_captioning_grid_creates_file(tmp_path: Path):
 def test_cli_captioning_predict_requires_image_path():
     with pytest.raises(ValueError, match="image_path"):
         dispatch_run_mode({"task": "captioning", "run_mode": "predict"})
+
+
+def test_peek_captioning_vocab_handles_missing_and_latest(tmp_path: Path):
+    missing_cfg = {
+        "captioning": {
+            "checkpoint_dir": str(tmp_path),
+            "resume_from": True,
+        }
+    }
+    assert peek_captioning_vocab(missing_cfg, default_filename="latest_checkpoint.pt") is None
+
+    vocab = CaptionVocabulary.build(["a red bird", "a red bird"], min_freq=1)
+    torch.save({"vocab": vocab.to_dict()}, tmp_path / "latest_checkpoint.pt")
+    loaded = peek_captioning_vocab(missing_cfg, default_filename="latest_checkpoint.pt")
+    assert loaded is not None
+    assert loaded.itos == vocab.itos
+

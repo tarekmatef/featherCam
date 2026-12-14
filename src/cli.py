@@ -516,7 +516,7 @@ def _build_captioning_skeleton(cfg: DictConfig, vocab, device: torch.device):
 def _run_captioning_train(cfg: DictConfig) -> None:
     cap_cfg = get_section(cfg, "captioning")
     device = resolve_device(cfg, device=cap_cfg.get("device"))
-    saved_vocab = peek_captioning_vocab(cfg)
+    saved_vocab = peek_captioning_vocab(cfg, default_filename="latest_checkpoint.pt")
     train_loader, val_loader, vocab = create_captioning_dataloaders(cfg, vocab=saved_vocab)
     model = build_captioning_model(
         cfg,
