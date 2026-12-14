@@ -80,6 +80,15 @@ def build_run_name(
         epochs = int(color_cfg.get("epochs", 20))
         return f"color-{encoder}-{stage}-{loss}-lr{lr}-ep{epochs}-{ts}"
 
+    if task == "captioning":
+        cap_cfg = get_section(cfg, "captioning")
+        encoder = str(cap_cfg.get("encoder_name", "convnext")).strip().lower()
+        decoder = str(cap_cfg.get("decoder_type", "lstm")).strip().lower()
+        stage = "frozen" if bool(cap_cfg.get("freeze_encoder", True)) else "ft"
+        lr = _format_compact_float(cap_cfg.get("lr", 1e-3))
+        epochs = int(cap_cfg.get("epochs", 25))
+        return f"cap-{encoder}-{decoder}-{stage}-lr{lr}-ep{epochs}-{ts}"
+
     train_cfg = get_section(cfg, "training")
     model_name = (
         str(cfg.get("model_name", "custom_cnn")).strip().lower()
@@ -109,6 +118,12 @@ def build_run_group(cfg: Optional[Union[Dict[str, Any], DictConfig]] = None) -> 
         encoder = str(color_cfg.get("encoder_name", "convnext")).strip().lower()
         return f"color-{encoder}"
 
+    if task == "captioning":
+        cap_cfg = get_section(cfg, "captioning")
+        encoder = str(cap_cfg.get("encoder_name", "convnext")).strip().lower()
+        decoder = str(cap_cfg.get("decoder_type", "lstm")).strip().lower()
+        return f"cap-{encoder}-{decoder}"
+
     model_name = (
         str(cfg.get("model_name", "custom_cnn")).strip().lower()
         if is_mapping_config(cfg)
@@ -137,6 +152,16 @@ def build_run_tags(
             str(color_cfg.get("optimizer", "adamw")).strip().lower(),
             str(color_cfg.get("loss", "l1")).strip().lower(),
             "frozen" if bool(color_cfg.get("freeze_encoder", True)) else "finetune",
+        ]
+    elif task == "captioning":
+        cap_cfg = get_section(cfg, "captioning")
+        auto_tags = [
+            task,
+            str(cap_cfg.get("encoder_name", "convnext")).strip().lower(),
+            str(cap_cfg.get("decoder_type", "lstm")).strip().lower(),
+            str(cap_cfg.get("optimizer", "adamw")).strip().lower(),
+            str(cap_cfg.get("caption_sampling", "random")).strip().lower(),
+            "frozen" if bool(cap_cfg.get("freeze_encoder", True)) else "finetune",
         ]
     else:
         train_cfg = get_section(cfg, "training")

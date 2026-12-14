@@ -182,6 +182,6 @@ def test_cli_options_help_and_inline_choices(capsys):
 
     review_config(cfg)
     captured = capsys.readouterr().out
-    assert "[classification | colorization]" in captured
+    assert "[classification | colorization | captioning]" in captured
     assert "[custom_cnn | convnext | mock]" in captured
     assert "--options" in captured

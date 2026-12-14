@@ -1,0 +1,39 @@
+---
+encoder_name: "convnext"                       # Options: "convnext", "mock"
+encoder_source: "wandb"                        # Options: "wandb", "checkpoint", "pretrained", "none"
+encoder_artifact: "convnext-weights:latest"    # Fine-tuned ConvNeXt W&B artifact when encoder_source=wandb
+encoder_checkpoint: null                       # Local .pt path when encoder_source=checkpoint
+freeze_encoder: true                           # Task 2.2: freeze visual encoder
+
+decoder_type: "lstm"                           # Baseline decoder (extensible to "transformer")
+embed_dim: 256
+hidden_dim: 512
+num_layers: 1
+dropout: 0.3
+
+min_freq: 2                                    # EDA: 1,970 tokens (99.77% train / 99.62% val coverage)
+max_len: 36                                    # EDA: p99 is 32 words (+ <bos>/<eos>)
+caption_sampling: "random"                     # Options: "random" (1/img/epoch), "all" (flatten all)
+
+optimizer: "AdamW"
+lr: 0.001                                      # Decoder learning rate
+backbone_lr: 0.00001                           # Unfrozen encoder LR (if freeze_encoder=false)
+weight_decay: 0.0001
+betas: [0.9, 0.999]
+eps: 0.00000001
+grad_clip: 1.0
+epochs: 25
+batch_size: 32
+
+checkpoint_dir: "outputs/checkpoints/captioning"
+resume_from: null
+early_stopping:
+  enabled: true
+  monitor: "val_loss"                          # Options: "val_loss", "val_bleu4", "val_rouge_l"
+  patience: 5
+  min_delta: 0.0
+  restore_best_weights: true
+
+viz_dir: "outputs/captioning"
+viz_every: 2
+viz_samples: 4

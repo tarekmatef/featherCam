@@ -4,11 +4,12 @@ defaults:
   - training: training
   - data: cub200
   - colorization: colorization
+  - captioning: captioning
   - _self_
 
 # Global Configuration
 # seed: 42
-task: classification # Options: "classification", "colorization"
+task: classification # Options: "classification", "colorization", "captioning"
 model_name: custom_cnn
 run_mode: train
 artifact_name: null
@@ -25,13 +26,14 @@ hydra:
         python src/cli.py --options          Show all valid options & examples
 
       Top-level options:
-        task            classification | colorization
+        task            classification | colorization | captioning
         run_mode        classification: train | tune | validate | test
                         colorization:   train | validate | test | predict
+                        captioning:     train | validate | test | predict
         model_name      custom_cnn | convnext | mock          (classification)
         artifact_name   W&B artifact ref/name                 (test / predict)
-        image_path      Input image path                      (colorization predict)
-        output_path     Output image path                     (colorization predict)
+        image_path      Input image path                      (colorization / captioning predict)
+        output_path     Output image path                     (colorization / captioning predict)
 
       Key training.* options (task=classification):
         training.optimizer               adam | adamw | sgd | rmsprop
@@ -49,6 +51,17 @@ hydra:
         colorization.lr / backbone_lr    Decoder LR / Unfrozen encoder LR
         colorization.resume_from         true (latest_checkpoint.pt) or <path.pt>
         colorization.early_stopping.monitor  val_loss | val_psnr | val_mae
+
+      Key captioning.* options (task=captioning):
+        captioning.encoder_name          convnext | mock
+        captioning.encoder_source        wandb | checkpoint | pretrained | none
+        captioning.freeze_encoder        true (frozen encoder) | false
+        captioning.decoder_type          lstm
+        captioning.caption_sampling      random | all
+        captioning.optimizer             adam | adamw | sgd | rmsprop
+        captioning.lr / epochs / batch_size
+        captioning.resume_from           true (latest_checkpoint.pt) or <path.pt>
+        captioning.early_stopping.monitor  val_loss | val_bleu4 | val_rouge_l
 
       Key tracker.* options (W&B hygiene):
         tracker.run_name                 Custom run name (null = structured auto name)

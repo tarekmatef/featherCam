@@ -18,17 +18,28 @@ from src.config_utils import (
     resolve_checkpoint_path,
     resolve_device,
 )
+from src.data.captioning import (
+    create_captioning_dataloaders,
+    create_captioning_test_dataloader,
+)
 from src.data.colorization import (
     create_colorization_dataloaders,
     create_colorization_test_dataloader,
 )
 from src.data.cub200 import create_dataloaders, create_test_dataloader
+from src.evaluation.captioning_metrics import (
+    evaluate_captioning,
+    evaluate_captioning_on_test,
+    peek_captioning_vocab,
+    predict_caption_image,
+)
 from src.evaluation.colorization_metrics import (
     evaluate_colorization,
     evaluate_colorization_on_test,
     predict_colorization_image,
 )
 from src.evaluation.evaluator import evaluate_on_test
+from src.models.captioner import build_captioning_model
 from src.models.colorizer import build_colorization_model
 from src.models.factory import ModelFactory
 from src.tracking.wandb_tracker import (
@@ -40,6 +51,7 @@ from src.tracking.wandb_tracker import (
     start_run,
     sweep_trial,
 )
+from src.training.captioning_trainer import train_captioning
 from src.training.checkpoint import peek_checkpoint_run_id
 from src.training.colorization_trainer import (
     build_colorization_criterion,
@@ -51,6 +63,8 @@ from src.training.trainer import train, validate
 COLORIZATION_ENCODERS: Tuple[str, ...] = ("convnext", "mock")
 COLORIZATION_ENCODER_SOURCES: Tuple[str, ...] = ("wandb", "checkpoint", "pretrained", "none")
 COLORIZATION_LOSSES: Tuple[str, ...] = ("l1", "smooth_l1", "mse")
+CAPTIONING_DECODERS: Tuple[str, ...] = ("lstm",)
+CAPTIONING_SAMPLING: Tuple[str, ...] = ("random", "all")
 
 
 def format_options_help() -> str:
@@ -74,10 +88,11 @@ def format_options_help() -> str:
         f"  task=<val>            {tasks}",
         "  run_mode=<val>        classification: train | tune | validate | test",
         "                        colorization:   train | validate | test | predict",
+        "                        captioning:     train | validate | test | predict",
         f"  model_name=<val>      {models}   (classification)",
         "  artifact_name=<ref>   W&B artifact name/ref   (test / predict)",
-        "  image_path=<path>     Input image path        (colorization predict)",
-        "  output_path=<path>    Output image path       (colorization predict)",
+        "  image_path=<path>     Input image path        (colorization / captioning predict)",
+        "  output_path=<path>    Output image path       (colorization / captioning predict)",
         "",
         "Classification overrides (task=classification):",
         f"  training.optimizer=<val>              {optimizers}",
@@ -101,6 +116,20 @@ def format_options_help() -> str:
         "  colorization.batch_size=<int>         Batch size (default: 32)",
         "  colorization.resume_from=<bool|path>  null | true | <path/to/ckpt.pt>",
         "  colorization.early_stopping.monitor   val_loss | val_psnr | val_mae",
+        "",
+        "Captioning overrides (task=captioning):",
+        f"  captioning.encoder_name=<val>         {enc_names}",
+        f"  captioning.encoder_source=<val>       {enc_sources}",
+        "  captioning.encoder_artifact=<ref>     e.g. convnext-weights:latest",
+        f"  captioning.decoder_type=<val>         {' | '.join(CAPTIONING_DECODERS)}",
+        f"  captioning.caption_sampling=<val>     {' | '.join(CAPTIONING_SAMPLING)}",
+        "  captioning.freeze_encoder=<bool>      true (frozen) | false",
+        f"  captioning.optimizer=<val>            {optimizers}",
+        "  captioning.lr=<float>                 Decoder LR (default: 0.001)",
+        "  captioning.epochs=<int>               Number of epochs (default: 25)",
+        "  captioning.batch_size=<int>           Batch size (default: 32)",
+        "  captioning.resume_from=<bool|path>    null | true | <path/to/ckpt.pt>",
+        "  captioning.early_stopping.monitor     val_loss | val_bleu4 | val_rouge_l",
         "",
         "Experiment Tracker (tracker.*):",
         "  tracker.run_name=<str>                Custom W&B run name (null = auto)",
@@ -139,16 +168,22 @@ def review_config(cfg: DictConfig) -> None:
     model_name = cfg.get("model_name", "custom_cnn")
     train_cfg = get_section(cfg, "training")
     color_cfg = get_section(cfg, "colorization")
+    cap_cfg = get_section(cfg, "captioning")
     data_cfg = get_section(cfg, "data")
     tracker_cfg = get_section(cfg, "tracker")
 
-    device_override = color_cfg.get("device") if task == "colorization" else None
+    if task == "colorization":
+        device_override = color_cfg.get("device")
+    elif task == "captioning":
+        device_override = cap_cfg.get("device")
+    else:
+        device_override = None
     device = str(resolve_device(cfg, device=device_override))
 
     task_choices = " | ".join(_TASK_HANDLERS.keys())
     mode_choices = (
         "train | validate | test | predict"
-        if task == "colorization"
+        if task in ("colorization", "captioning")
         else "train | tune | validate | test"
     )
     opt_choices = " | ".join(OptimizerFactory.available_optimizers())
@@ -162,6 +197,11 @@ def review_config(cfg: DictConfig) -> None:
     if task == "classification":
         model_choices = " | ".join(ModelFactory.available_models())
         print(f"  Model          : {model_name}  [{model_choices}]")
+    elif task == "captioning":
+        enc_choices = " | ".join(COLORIZATION_ENCODERS)
+        dec_choices = " | ".join(CAPTIONING_DECODERS)
+        print(f"  Encoder        : {cap_cfg.get('encoder_name', 'convnext')}  [{enc_choices}]")
+        print(f"  Decoder        : {cap_cfg.get('decoder_type', 'lstm')}  [{dec_choices}]")
     else:
         enc_choices = " | ".join(COLORIZATION_ENCODERS)
         print(f"  Encoder        : {color_cfg.get('encoder_name', 'convnext')}  [{enc_choices}]")
@@ -194,6 +234,30 @@ def review_config(cfg: DictConfig) -> None:
         print(f"    Resume From  : {color_cfg.get('resume_from', None)}  [null | true | <path.pt>]")
         _print_early_stopping_summary(color_cfg.get("early_stopping", {}), "val_loss | val_psnr | val_mae")
         print(f"    Viz Dir      : {color_cfg.get('viz_dir', 'outputs/colorization')}")
+        if cfg.get("image_path"):
+            print(f"    Image Path   : {cfg.get('image_path')}")
+        if cfg.get("output_path"):
+            print(f"    Output Path  : {cfg.get('output_path')}")
+    elif task == "captioning":
+        src_choices = " | ".join(COLORIZATION_ENCODER_SOURCES)
+        samp_choices = " | ".join(CAPTIONING_SAMPLING)
+        print("  Captioning Hyperparameters:")
+        print(f"    Encoder Src  : {cap_cfg.get('encoder_source', 'wandb')}  [{src_choices}]")
+        print(f"    Enc Artifact : {cap_cfg.get('encoder_artifact', 'convnext-weights:latest')}")
+        print(f"    Freeze Enc   : {cap_cfg.get('freeze_encoder', True)}  [true | false]")
+        print(f"    Sampling     : {cap_cfg.get('caption_sampling', 'random')}  [{samp_choices}]")
+        print(f"    Vocab MinFreq: {cap_cfg.get('min_freq', 2)} | Max Len: {cap_cfg.get('max_len', 36)}")
+        print(f"    Embed / Hid  : {cap_cfg.get('embed_dim', 256)} / {cap_cfg.get('hidden_dim', 512)} (layers={cap_cfg.get('num_layers', 1)})")
+        print(f"    Optimizer    : {cap_cfg.get('optimizer', 'AdamW')}  [{opt_choices}]")
+        print(f"    Decoder LR   : {cap_cfg.get('lr', 0.001)}")
+        print(f"    Weight Decay : {cap_cfg.get('weight_decay', 1e-4)}")
+        print(f"    Grad Clip    : {cap_cfg.get('grad_clip', 1.0)}")
+        print(f"    Epochs       : {cap_cfg.get('epochs', 25)}")
+        print(f"    Batch Size   : {cap_cfg.get('batch_size', 32)}")
+        print(f"    Checkpoint   : {cap_cfg.get('checkpoint_dir', 'outputs/checkpoints/captioning')}")
+        print(f"    Resume From  : {cap_cfg.get('resume_from', None)}  [null | true | <path.pt>]")
+        _print_early_stopping_summary(cap_cfg.get("early_stopping", {}), "val_loss | val_bleu4 | val_rouge_l")
+        print(f"    Viz Dir      : {cap_cfg.get('viz_dir', 'outputs/captioning')}")
         if cfg.get("image_path"):
             print(f"    Image Path   : {cfg.get('image_path')}")
         if cfg.get("output_path"):
@@ -429,6 +493,143 @@ def _run_colorization_predict(cfg: DictConfig) -> None:
     )
 
 
+def _build_captioning_skeleton(cfg: DictConfig, vocab, device: torch.device):
+    """Build an ImageCaptioner without downloading classification encoder weights."""
+    cfg_dict: Dict[str, Any] = (
+        OmegaConf.to_container(cfg, resolve=True)
+        if isinstance(cfg, DictConfig)
+        else (dict(cfg) if is_mapping_config(cfg) else {})
+    )
+    cap_cfg = dict(cfg_dict.get("captioning") or {})
+    cap_cfg["encoder_source"] = "none"
+    cfg_dict["captioning"] = cap_cfg
+    return build_captioning_model(
+        cfg_dict,
+        vocab_size=len(vocab),
+        pad_idx=vocab.pad_idx,
+        bos_idx=vocab.bos_idx,
+        eos_idx=vocab.eos_idx,
+        device=device,
+    )
+
+
+def _run_captioning_train(cfg: DictConfig) -> None:
+    cap_cfg = get_section(cfg, "captioning")
+    device = resolve_device(cfg, device=cap_cfg.get("device"))
+    saved_vocab = peek_captioning_vocab(cfg)
+    train_loader, val_loader, vocab = create_captioning_dataloaders(cfg, vocab=saved_vocab)
+    model = build_captioning_model(
+        cfg,
+        vocab_size=len(vocab),
+        pad_idx=vocab.pad_idx,
+        bos_idx=vocab.bos_idx,
+        eos_idx=vocab.eos_idx,
+        device=device,
+    )
+    opt = OptimizerFactory.create_optimizer(model=model, cfg=cap_cfg)
+    resumed_run_id = _resolve_resume_run_id(cap_cfg, "outputs/checkpoints/captioning")
+    start_run(
+        cfg,
+        job_type="captioning-train",
+        run_id=resumed_run_id,
+        resume="allow" if resumed_run_id else None,
+    )
+    try:
+        train_captioning(
+            model=model,
+            opt=opt,
+            train_loader=train_loader,
+            vocab=vocab,
+            val_loader=val_loader,
+            cfg=cfg,
+            device=device,
+        )
+    finally:
+        finish_run()
+
+
+def _run_captioning_validate(cfg: DictConfig) -> None:
+    cap_cfg = get_section(cfg, "captioning")
+    device = resolve_device(cfg, device=cap_cfg.get("device"))
+    saved_vocab = peek_captioning_vocab(cfg)
+    _, val_loader, vocab = create_captioning_dataloaders(cfg, vocab=saved_vocab)
+    model = build_captioning_model(
+        cfg,
+        vocab_size=len(vocab),
+        pad_idx=vocab.pad_idx,
+        bos_idx=vocab.bos_idx,
+        eos_idx=vocab.eos_idx,
+        device=device,
+    )
+    model.to(device)
+    criterion = torch.nn.CrossEntropyLoss(ignore_index=vocab.pad_idx)
+    metrics = evaluate_captioning(
+        model=model,
+        loader=val_loader,
+        vocab=vocab,
+        criterion=criterion,
+        device=device,
+        max_len=int(cap_cfg.get("max_len", 36)),
+    )
+    print(
+        f"Captioning Validation -> "
+        f"Loss: {metrics['loss']:.4f} | PPL: {metrics['perplexity']:.2f} | "
+        f"BLEU-1: {metrics['bleu1']:.4f} | BLEU-4: {metrics['bleu4']:.4f} | "
+        f"ROUGE-L: {metrics['rouge_l']:.4f}"
+    )
+
+
+def _run_captioning_test(cfg: DictConfig) -> None:
+    cap_cfg = get_section(cfg, "captioning")
+    device = resolve_device(cfg, device=cap_cfg.get("device"))
+    vocab = peek_captioning_vocab(cfg)
+    if vocab is None:
+        _, _, vocab = create_captioning_dataloaders(cfg)
+    model = _build_captioning_skeleton(cfg, vocab=vocab, device=device)
+    test_loader = create_captioning_test_dataloader(cfg, vocab=vocab)
+    criterion = torch.nn.CrossEntropyLoss(ignore_index=vocab.pad_idx)
+    evaluate_captioning_on_test(
+        model=model,
+        test_loader=test_loader,
+        vocab=vocab,
+        cfg=cfg,
+        artifact_name=cfg.get("artifact_name"),
+        criterion=criterion,
+        device=device,
+    )
+
+
+def _run_captioning_predict(cfg: DictConfig) -> None:
+    image_path = cfg.get("image_path")
+    if not image_path:
+        raise ValueError(
+            "`image_path` must be set when running `task=captioning run_mode=predict`. "
+            "Hint: python src/cli.py task=captioning run_mode=predict image_path=path/to/bird.jpg"
+        )
+
+    cap_cfg = get_section(cfg, "captioning")
+    default_out = (
+        Path(cap_cfg.get("viz_dir", "outputs/captioning"))
+        / f"{Path(str(image_path)).stem}_caption.png"
+    )
+    output_path = cfg.get("output_path") or str(default_out)
+
+    device = resolve_device(cfg, device=cap_cfg.get("device"))
+    vocab = peek_captioning_vocab(cfg)
+    if vocab is None:
+        _, _, vocab = create_captioning_dataloaders(cfg)
+    model = _build_captioning_skeleton(cfg, vocab=vocab, device=device)
+    predict_caption_image(
+        model=model,
+        image_path=image_path,
+        vocab=vocab,
+        output_path=output_path,
+        cfg=cfg,
+        artifact_name=cfg.get("artifact_name"),
+        device=device,
+    )
+
+
 _TASK_HANDLERS: Dict[str, Dict[str, Callable[[DictConfig], None]]] = {
     "classification": {
         "train": _run_train,
@@ -449,6 +650,16 @@ _TASK_HANDLERS: Dict[str, Dict[str, Callable[[DictConfig], None]]] = {
         "evaluate": _run_colorization_test,
         "predict": _run_colorization_predict,
         "infer": _run_colorization_predict,
+    },
+    "captioning": {
+        "train": _run_captioning_train,
+        "val": _run_captioning_validate,
+        "validate": _run_captioning_validate,
+        "eval": _run_captioning_validate,
+        "test": _run_captioning_test,
+        "evaluate": _run_captioning_test,
+        "predict": _run_captioning_predict,
+        "infer": _run_captioning_predict,
     },
 }
 
