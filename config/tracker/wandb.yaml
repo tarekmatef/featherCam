@@ -1,4 +1,8 @@
 ---
 entity: "feathercam"
 project: "feathercam-cnn"
-
+run_name: null          # Auto-generated when null
+group: null             # Defaults to "<task>-<model/encoder>" when null
+tags: []                # Extra tags merged with automatic tags
+notes: null             # Optional run notes
+log_test_to_run: true   # Attach test/* metrics to originating training run summary

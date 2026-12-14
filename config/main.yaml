@@ -3,12 +3,79 @@ defaults:
   - tracker: wandb # loads config/tracker/wandb.yaml under cfg.tracker
   - training: training
   - data: cub200
-  - eda: eda
-  - evaluation: evaluation
+  - colorization: colorization
+  - captioning: captioning
   - _self_
 
 # Global Configuration
-seed: 42
-confirm: true
+# seed: 42
+task: classification # Options: "classification", "colorization", "captioning"
 model_name: custom_cnn
-run_mode: train # Options: train, validate, eda, gradcam, predict
+run_mode: train
+artifact_name: null
+image_path: null
+output_path: null
+
+hydra:
+  help:
+    template: |-
+      FeatherCam CLI - Train, evaluate, and run inference with Hydra key=value overrides.
+
+      Usage:
+        python src/cli.py [key=value ...]
+        python src/cli.py --options          Show all valid options & examples
+
+      Top-level options:
+        task            classification | colorization | captioning
+        run_mode        classification: train | tune | validate | test
+                        colorization:   train | validate | test | predict
+                        captioning:     train | validate | test | predict
+        model_name      custom_cnn | convnext | mock          (classification)
+        artifact_name   W&B artifact ref/name                 (test / predict)
+        image_path      Input image path                      (colorization / captioning predict)
+        output_path     Output image path                     (colorization / captioning predict)
+
+      Key training.* options (task=classification):
+        training.optimizer               adam | adamw | sgd | rmsprop
+        training.lr / backbone_lr        Head LR / ConvNeXt backbone LR
+        training.epochs / batch_size     Training epochs / batch size
+        training.resume_from             true (latest_checkpoint.pt) or <path.pt>
+        training.early_stopping.monitor  val_loss | val_acc
+
+      Key colorization.* options (task=colorization):
+        colorization.encoder_name        convnext | mock
+        colorization.encoder_source      wandb | checkpoint | pretrained | none
+        colorization.freeze_encoder      true (Stage 1) | false (Stage 2 fine-tune)
+        colorization.loss                l1 | smooth_l1 | mse
+        colorization.optimizer           adam | adamw | sgd | rmsprop
+        colorization.lr / backbone_lr    Decoder LR / Unfrozen encoder LR
+        colorization.resume_from         true (latest_checkpoint.pt) or <path.pt>
+        colorization.early_stopping.monitor  val_loss | val_psnr | val_mae
+
+      Key captioning.* options (task=captioning):
+        captioning.encoder_name          convnext | mock
+        captioning.encoder_source        wandb | checkpoint | pretrained | none
+        captioning.freeze_encoder        true (frozen encoder) | false
+        captioning.decoder_type          lstm
+        captioning.caption_sampling      random | all
+        captioning.optimizer             adam | adamw | sgd | rmsprop
+        captioning.lr / epochs / batch_size
+        captioning.resume_from           true (latest_checkpoint.pt) or <path.pt>
+        captioning.early_stopping.monitor  val_loss | val_bleu4 | val_rouge_l
+
+      Key tracker.* options (W&B hygiene):
+        tracker.run_name                 Custom run name (null = structured auto name)
+        tracker.group                    Run group (null = cls-<model> / color-<enc>)
+        tracker.tags / notes             Extra tags list / optional run description
+        tracker.log_test_to_run          true (attach test/* to training run) | false
+
+      Examples:
+        python src/cli.py model_name=convnext training.epochs=20
+        python src/cli.py task=colorization colorization.loss=l1
+        python src/cli.py task=colorization colorization.freeze_encoder=false colorization.resume_from=true
+        python src/cli.py task=colorization run_mode=test
+        python src/cli.py task=colorization run_mode=predict image_path=bird.jpg output_path=out.png
+
+      Active configuration:
+      $CONFIG
+      Tip: Run 'python src/cli.py --options' for a quick option cheat-sheet, or '--hydra-help' for Hydra flags.

@@ -1,118 +1,300 @@
 from pathlib import Path
-import random
 import sys
-from typing import Optional
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 from dotenv import load_dotenv
 import hydra
-import numpy as np
 from omegaconf import DictConfig, OmegaConf
-from PIL import Image
 import torch
-import wandb
 
-# Ensure both project root and `src` root are on sys.path whether invoked as
-# `python src/cli.py` or `python -m src.cli`
-_SRC_DIR = Path(__file__).resolve().parent
-_PROJECT_ROOT = _SRC_DIR.parent
-for _p in (str(_PROJECT_ROOT), str(_SRC_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+# Ensure repo root is on sys.path whether invoked as `python src/cli.py` or `python -m src.cli`
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-from src.data.cub200 import (
-    CUB_EXTRACTED_FOLDER,
-    create_dataloaders,
-    create_test_dataloader,
-    denormalize_tensor,
-    get_cub200_transforms,
-    get_dataset_class_names,
-    load_cub200_class_names,
+from src.config_utils import (
+    get_section,
+    is_mapping_config,
+    resolve_checkpoint_path,
+    resolve_device,
 )
-from src.data.eda import run_eda
-from src.evaluation.metrics import evaluate_classifier
+from src.data.captioning import (
+    create_captioning_dataloaders,
+    create_captioning_test_dataloader,
+)
+from src.data.colorization import (
+    create_colorization_dataloaders,
+    create_colorization_test_dataloader,
+)
+from src.data.cub200 import create_dataloaders, create_test_dataloader
+from src.evaluation.captioning_metrics import (
+    evaluate_captioning,
+    evaluate_captioning_on_test,
+    peek_captioning_vocab,
+    predict_caption_image,
+)
+from src.evaluation.colorization_metrics import (
+    evaluate_colorization,
+    evaluate_colorization_on_test,
+    predict_colorization_image,
+)
+from src.evaluation.evaluator import evaluate_on_test
+from src.models.captioner import build_captioning_model
+from src.models.colorizer import build_colorization_model
 from src.models.factory import ModelFactory
+from src.tracking.wandb_tracker import (
+    build_run_group,
+    build_run_name,
+    build_run_tags,
+    finish_run,
+    run_sweep,
+    start_run,
+    sweep_trial,
+)
+from src.training.captioning_trainer import train_captioning
+from src.training.checkpoint import peek_checkpoint_run_id
+from src.training.colorization_trainer import (
+    build_colorization_criterion,
+    train_colorization,
+)
 from src.training.optimizer import OptimizerFactory
-from src.training.trainer import load_checkpoint, load_model_from_wandb, train
-from src.visualization.gradcam import (
-    GradCAM,
-    generate_and_plot_gradcam_analysis,
-    overlay_heatmap,
-    plot_gradcam_predictions,
-)
-from src.visualization.training_plots import (
-    plot_confusion_matrix,
-    plot_evaluation_diagnostics,
-    plot_training_curves,
-)
+from src.training.trainer import train, validate
+
+COLORIZATION_ENCODERS: Tuple[str, ...] = ("convnext", "mock")
+COLORIZATION_ENCODER_SOURCES: Tuple[str, ...] = ("wandb", "checkpoint", "pretrained", "none")
+COLORIZATION_LOSSES: Tuple[str, ...] = ("l1", "smooth_l1", "mse")
+CAPTIONING_DECODERS: Tuple[str, ...] = ("lstm",)
+CAPTIONING_SAMPLING: Tuple[str, ...] = ("random", "all")
 
 
-def seed_everything(seed: int = 42) -> None:
-    """Seed Python, NumPy, and PyTorch RNGs for reproducible runs."""
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
+def format_options_help() -> str:
+    """Return a readable summary of valid CLI options and Hydra override examples."""
+    tasks = " | ".join(_TASK_HANDLERS.keys())
+    models = " | ".join(ModelFactory.available_models())
+    optimizers = " | ".join(OptimizerFactory.available_optimizers())
+    enc_names = " | ".join(COLORIZATION_ENCODERS)
+    enc_sources = " | ".join(COLORIZATION_ENCODER_SOURCES)
+    losses = " | ".join(COLORIZATION_LOSSES)
+
+    lines = [
+        "=" * 64,
+        "                 FeatherCam CLI Options Guide",
+        "=" * 64,
+        "How to change any option:",
+        "  Pass Hydra overrides as key=value arguments after src/cli.py.",
+        "  Example: python src/cli.py task=colorization colorization.loss=mse",
+        "",
+        "Top-level overrides:",
+        f"  task=<val>            {tasks}",
+        "  run_mode=<val>        classification: train | tune | validate | test",
+        "                        colorization:   train | validate | test | predict",
+        "                        captioning:     train | validate | test | predict",
+        f"  model_name=<val>      {models}   (classification)",
+        "  artifact_name=<ref>   W&B artifact name/ref   (test / predict)",
+        "  image_path=<path>     Input image path        (colorization / captioning predict)",
+        "  output_path=<path>    Output image path       (colorization / captioning predict)",
+        "",
+        "Classification overrides (task=classification):",
+        f"  training.optimizer=<val>              {optimizers}",
+        "  training.lr=<float>                   Head learning rate (default: 0.001)",
+        "  training.backbone_lr=<float>          Backbone learning rate (default: 1e-5)",
+        "  training.epochs=<int>                 Number of epochs (default: 10)",
+        "  training.batch_size=<int>             Batch size (default: 32)",
+        "  training.resume_from=<bool|path>      null | true | <path/to/ckpt.pt>",
+        "  training.early_stopping.monitor=<m>   val_loss | val_acc",
+        "",
+        "Colorization overrides (task=colorization):",
+        f"  colorization.encoder_name=<val>       {enc_names}",
+        f"  colorization.encoder_source=<val>     {enc_sources}",
+        "  colorization.encoder_artifact=<ref>   e.g. convnext-weights:latest",
+        "  colorization.freeze_encoder=<bool>    true (decoder only) | false (fine-tune)",
+        f"  colorization.loss=<val>               {losses}",
+        f"  colorization.optimizer=<val>          {optimizers}",
+        "  colorization.lr=<float>               Decoder LR (default: 0.001)",
+        "  colorization.backbone_lr=<float>      Unfrozen encoder LR (default: 1e-5)",
+        "  colorization.epochs=<int>             Number of epochs (default: 20)",
+        "  colorization.batch_size=<int>         Batch size (default: 32)",
+        "  colorization.resume_from=<bool|path>  null | true | <path/to/ckpt.pt>",
+        "  colorization.early_stopping.monitor   val_loss | val_psnr | val_mae",
+        "",
+        "Captioning overrides (task=captioning):",
+        f"  captioning.encoder_name=<val>         {enc_names}",
+        f"  captioning.encoder_source=<val>       {enc_sources}",
+        "  captioning.encoder_artifact=<ref>     e.g. convnext-weights:latest",
+        f"  captioning.decoder_type=<val>         {' | '.join(CAPTIONING_DECODERS)}",
+        f"  captioning.caption_sampling=<val>     {' | '.join(CAPTIONING_SAMPLING)}",
+        "  captioning.freeze_encoder=<bool>      true (frozen) | false",
+        f"  captioning.optimizer=<val>            {optimizers}",
+        "  captioning.lr=<float>                 Decoder LR (default: 0.001)",
+        "  captioning.epochs=<int>               Number of epochs (default: 25)",
+        "  captioning.batch_size=<int>           Batch size (default: 32)",
+        "  captioning.resume_from=<bool|path>    null | true | <path/to/ckpt.pt>",
+        "  captioning.early_stopping.monitor     val_loss | val_bleu4 | val_rouge_l",
+        "",
+        "Experiment Tracker (tracker.*):",
+        "  tracker.run_name=<str>                Custom W&B run name (null = auto)",
+        "  tracker.group=<str>                   W&B group (null = cls-<model> / color-<enc>)",
+        "  tracker.tags=[t1,t2]                  Extra W&B tags merged with auto tags",
+        "  tracker.notes=<str>                   Optional W&B run notes",
+        "  tracker.log_test_to_run=<bool>        Attach test/* metrics to training run (true)",
+        "",
+        "Common commands:",
+        "  python src/cli.py model_name=convnext training.epochs=20",
+        "  python src/cli.py task=colorization",
+        "  python src/cli.py task=colorization colorization.freeze_encoder=false colorization.resume_from=true",
+        "  python src/cli.py task=colorization run_mode=test",
+        "  python src/cli.py task=colorization run_mode=predict image_path=bird.jpg output_path=out.png",
+        "  python src/cli.py --help              Show active Hydra config & help",
+        "=" * 64,
+    ]
+    return "\n".join(lines)
+
+
+def _print_early_stopping_summary(es_cfg: Any, monitor_choices: str) -> None:
+    es_cfg = es_cfg or {}
+    if es_cfg.get("enabled", True):
+        print(
+            f"    Early Stop   : monitor={es_cfg.get('monitor', 'val_loss')} [{monitor_choices}], "
+            f"patience={es_cfg.get('patience', 5)}, min_delta={es_cfg.get('min_delta', 0.0)}"
+        )
+    else:
+        print("    Early Stop   : disabled  [early_stopping.enabled=true|false]")
 
 
 def review_config(cfg: DictConfig) -> None:
-    """Display a structured summary of the active configuration before execution."""
+    """Display a structured summary of the active configuration and valid choices."""
+    task = str(cfg.get("task", "classification")).strip().lower()
     run_mode = cfg.get("run_mode", "train")
     model_name = cfg.get("model_name", "custom_cnn")
-    train_cfg = cfg.get("training", {})
-    data_cfg = cfg.get("data", {})
-    eval_cfg = cfg.get("evaluation", {})
-    eda_cfg = cfg.get("eda", {})
-    tracker_cfg = cfg.get("tracker", {})
-    default_device = "cuda" if torch.cuda.is_available() else "cpu"
-    device = train_cfg.get("device", cfg.get("device", default_device))
+    train_cfg = get_section(cfg, "training")
+    color_cfg = get_section(cfg, "colorization")
+    cap_cfg = get_section(cfg, "captioning")
+    data_cfg = get_section(cfg, "data")
+    tracker_cfg = get_section(cfg, "tracker")
 
-    sep = "=" * 58
+    if task == "colorization":
+        device_override = color_cfg.get("device")
+    elif task == "captioning":
+        device_override = cap_cfg.get("device")
+    else:
+        device_override = None
+    device = str(resolve_device(cfg, device=device_override))
+
+    task_choices = " | ".join(_TASK_HANDLERS.keys())
+    mode_choices = (
+        "train | validate | test | predict"
+        if task in ("colorization", "captioning")
+        else "train | tune | validate | test"
+    )
+    opt_choices = " | ".join(OptimizerFactory.available_optimizers())
+
+    sep = "=" * 55
     print(f"\n{sep}")
-    print("             FeatherCam Configuration Review")
+    print("           FeatherCam Configuration Review")
     print(sep)
-    print(f"  Run Mode       : {run_mode}")
-    print(f"  Model          : {model_name}")
+    print(f"  Task           : {task}  [{task_choices}]")
+    print(f"  Run Mode       : {run_mode}  [{mode_choices}]")
+    if task == "classification":
+        model_choices = " | ".join(ModelFactory.available_models())
+        print(f"  Model          : {model_name}  [{model_choices}]")
+    elif task == "captioning":
+        enc_choices = " | ".join(COLORIZATION_ENCODERS)
+        dec_choices = " | ".join(CAPTIONING_DECODERS)
+        print(f"  Encoder        : {cap_cfg.get('encoder_name', 'convnext')}  [{enc_choices}]")
+        print(f"  Decoder        : {cap_cfg.get('decoder_type', 'lstm')}  [{dec_choices}]")
+    else:
+        enc_choices = " | ".join(COLORIZATION_ENCODERS)
+        print(f"  Encoder        : {color_cfg.get('encoder_name', 'convnext')}  [{enc_choices}]")
     print(f"  Device         : {device}")
-    print(f"  Global Seed    : {cfg.get('seed', 42)}")
-    print("-" * 58)
+    print("-" * 55)
     print("  Dataset (CUB-200-2011):")
-    print(f"    Source       : {data_cfg.get('source', 'local')}")
     print(f"    Data Dir     : {data_cfg.get('data_dir', 'data')}")
     print(f"    Image Size   : {data_cfg.get('image_size', 224)}")
-    print(f"    Augmentation : {data_cfg.get('augmentation', 'fine_grained')}")
     print(f"    Num Workers  : {data_cfg.get('num_workers', 4)}")
+    print(f"    Auto-Download: {data_cfg.get('download', True)}")
     print(f"    Val Split    : {data_cfg.get('val_split', 0.2)}")
-    if str(run_mode).lower() == "eda":
-        print("-" * 58)
-        print("  EDA Settings:")
-        print(f"    EDA Source   : {eda_cfg.get('source', 'auto')}")
-        print(f"    Output Dir   : {eda_cfg.get('output_dir', 'outputs/eda')}")
-        print(f"    Figures Dir  : {eda_cfg.get('figures_dir', 'outputs/figures/eda')}")
+    print(f"    Split Seed   : {data_cfg.get('seed', 42)}")
+    print("-" * 55)
+
+    if task == "colorization":
+        src_choices = " | ".join(COLORIZATION_ENCODER_SOURCES)
+        loss_choices = " | ".join(COLORIZATION_LOSSES)
+        print("  Colorization Hyperparameters:")
+        print(f"    Encoder Src  : {color_cfg.get('encoder_source', 'wandb')}  [{src_choices}]")
+        print(f"    Enc Artifact : {color_cfg.get('encoder_artifact', 'convnext-weights:latest')}")
+        print(f"    Freeze Enc   : {color_cfg.get('freeze_encoder', True)}  [true | false]")
+        print(f"    Loss         : {color_cfg.get('loss', 'l1')}  [{loss_choices}]")
+        print(f"    Optimizer    : {color_cfg.get('optimizer', 'AdamW')}  [{opt_choices}]")
+        print(f"    Decoder LR   : {color_cfg.get('lr', 0.001)}")
+        print(f"    Backbone LR  : {color_cfg.get('backbone_lr', 1e-5)}")
+        print(f"    Weight Decay : {color_cfg.get('weight_decay', 1e-4)}")
+        print(f"    Epochs       : {color_cfg.get('epochs', 20)}")
+        print(f"    Batch Size   : {color_cfg.get('batch_size', 32)}")
+        print(f"    Checkpoint   : {color_cfg.get('checkpoint_dir', 'outputs/checkpoints/colorization')}")
+        print(f"    Resume From  : {color_cfg.get('resume_from', None)}  [null | true | <path.pt>]")
+        _print_early_stopping_summary(color_cfg.get("early_stopping", {}), "val_loss | val_psnr | val_mae")
+        print(f"    Viz Dir      : {color_cfg.get('viz_dir', 'outputs/colorization')}")
+        if cfg.get("image_path"):
+            print(f"    Image Path   : {cfg.get('image_path')}")
+        if cfg.get("output_path"):
+            print(f"    Output Path  : {cfg.get('output_path')}")
+    elif task == "captioning":
+        src_choices = " | ".join(COLORIZATION_ENCODER_SOURCES)
+        samp_choices = " | ".join(CAPTIONING_SAMPLING)
+        print("  Captioning Hyperparameters:")
+        print(f"    Encoder Src  : {cap_cfg.get('encoder_source', 'wandb')}  [{src_choices}]")
+        print(f"    Enc Artifact : {cap_cfg.get('encoder_artifact', 'convnext-weights:latest')}")
+        print(f"    Freeze Enc   : {cap_cfg.get('freeze_encoder', True)}  [true | false]")
+        print(f"    Sampling     : {cap_cfg.get('caption_sampling', 'random')}  [{samp_choices}]")
+        print(f"    Vocab MinFreq: {cap_cfg.get('min_freq', 2)} | Max Len: {cap_cfg.get('max_len', 36)}")
+        print(f"    Embed / Hid  : {cap_cfg.get('embed_dim', 256)} / {cap_cfg.get('hidden_dim', 512)} (layers={cap_cfg.get('num_layers', 1)})")
+        print(f"    Optimizer    : {cap_cfg.get('optimizer', 'AdamW')}  [{opt_choices}]")
+        print(f"    Decoder LR   : {cap_cfg.get('lr', 0.001)}")
+        print(f"    Weight Decay : {cap_cfg.get('weight_decay', 1e-4)}")
+        print(f"    Grad Clip    : {cap_cfg.get('grad_clip', 1.0)}")
+        print(f"    Epochs       : {cap_cfg.get('epochs', 25)}")
+        print(f"    Batch Size   : {cap_cfg.get('batch_size', 32)}")
+        print(f"    Checkpoint   : {cap_cfg.get('checkpoint_dir', 'outputs/checkpoints/captioning')}")
+        print(f"    Resume From  : {cap_cfg.get('resume_from', None)}  [null | true | <path.pt>]")
+        _print_early_stopping_summary(cap_cfg.get("early_stopping", {}), "val_loss | val_bleu4 | val_rouge_l")
+        print(f"    Viz Dir      : {cap_cfg.get('viz_dir', 'outputs/captioning')}")
+        if cfg.get("image_path"):
+            print(f"    Image Path   : {cfg.get('image_path')}")
+        if cfg.get("output_path"):
+            print(f"    Output Path  : {cfg.get('output_path')}")
     else:
-        print("-" * 58)
-        print("  Training / Evaluation:")
-        print(f"    Optimizer    : {train_cfg.get('optimizer', 'N/A')}")
-        print(f"    Learning Rate: {train_cfg.get('lr', 'N/A')}")
+        print("  Training Hyperparameters:")
+        print(f"    Optimizer    : {train_cfg.get('optimizer', 'N/A')}  [{opt_choices}]")
+        print(f"    Head LR      : {train_cfg.get('lr', 'N/A')}")
+        print(f"    Backbone LR  : {train_cfg.get('backbone_lr', 1e-5)}")
         print(f"    Weight Decay : {train_cfg.get('weight_decay', 'N/A')}")
+        print(f"    Betas        : {train_cfg.get('betas', 'N/A')}")
+        print(f"    Eps          : {train_cfg.get('eps', 'N/A')}")
         print(f"    Epochs       : {train_cfg.get('epochs', 'N/A')}")
         print(f"    Batch Size   : {train_cfg.get('batch_size', 'N/A')}")
         print(f"    Checkpoint   : {train_cfg.get('checkpoint_dir', 'outputs/checkpoints')}")
-        print(f"    Eval Split   : {eval_cfg.get('split', 'val')}")
-        print(f"    Run Grad-CAM : {eval_cfg.get('run_gradcam', True)}")
-        es_cfg = train_cfg.get("early_stopping", {}) or {}
-        if es_cfg.get("enabled", True):
-            print(
-                f"    Early Stop   : monitor={es_cfg.get('monitor', 'val_loss')}, "
-                f"patience={es_cfg.get('patience', 5)}, min_delta={es_cfg.get('min_delta', 0.0)}"
-            )
-        else:
-            print("    Early Stop   : disabled")
-    print("-" * 58)
+        print(f"    Resume From  : {train_cfg.get('resume_from', None)}  [null | true | <path.pt>]")
+        _print_early_stopping_summary(train_cfg.get("early_stopping", {}), "val_loss | val_acc")
+
+    print("-" * 55)
     print("  Experiment Tracker (W&B):")
     print(f"    Entity       : {tracker_cfg.get('entity', 'N/A')}")
     print(f"    Project      : {tracker_cfg.get('project', 'N/A')}")
-    print(f"{sep}\n")
+    explicit_name = tracker_cfg.get("run_name")
+    run_name_display = (
+        str(explicit_name)
+        if explicit_name is not None and str(explicit_name).strip()
+        else f"{build_run_name(cfg)}  (auto)"
+    )
+    print(f"    Run Name     : {run_name_display}")
+    print(f"    Group        : {build_run_group(cfg)}")
+    print(f"    Tags         : {build_run_tags(cfg)}")
+    if tracker_cfg.get("notes"):
+        print(f"    Notes        : {tracker_cfg.get('notes')}")
+    print(f"    Log Test->Run: {tracker_cfg.get('log_test_to_run', True)}  [true | false]")
+    print(f"{sep}")
+    print("Tip: Override any setting via key=value (e.g. task=colorization colorization.loss=mse).")
+    print("     Run 'python src/cli.py --options' or '--help' to see all valid options.\n")
 
 
 def confirm_execution(prompt: str = "Proceed with this configuration? [y/N]: ") -> bool:
@@ -125,212 +307,381 @@ def confirm_execution(prompt: str = "Proceed with this configuration? [y/N]: ") 
     return response in ("y", "yes")
 
 
-def _maybe_load_trained_weights(
-    model: torch.nn.Module,
-    cfg: DictConfig,
-    device: torch.device,
+def _resolve_resume_run_id(
+    section_cfg: Union[Dict[str, Any], DictConfig],
+    default_ckpt_dir: str,
 ) -> Optional[str]:
-    """
-    Load model weights for evaluation, Grad-CAM, or inference from:
-      1. `evaluation.wandb_artifact` (if configured),
-      2. `evaluation.checkpoint_path` or `training.resume_from`,
-      3. `training.checkpoint_dir / best_checkpoint.pt` (or `latest_checkpoint.pt`).
-    """
-    eval_cfg = cfg.get("evaluation", {}) or {}
-    train_cfg = cfg.get("training", {}) or {}
+    resume_from = section_cfg.get("resume_from")
+    if not resume_from:
+        return None
+    ckpt_dir = section_cfg.get("checkpoint_dir", default_ckpt_dir)
+    if isinstance(resume_from, bool) and ckpt_dir is None:
+        return None
+    ckpt_path = resolve_checkpoint_path(resume_from, ckpt_dir)
+    return peek_checkpoint_run_id(ckpt_path)
 
-    wandb_ref = eval_cfg.get("wandb_artifact", None)
-    if wandb_ref:
-        load_model_from_wandb(model, artifact_ref=str(wandb_ref), device=device)
-        print(f"[Weights] Loaded model weights from W&B artifact: {wandb_ref}")
-        return str(wandb_ref)
 
-    explicit_ckpt = eval_cfg.get("checkpoint_path", None) or train_cfg.get("resume_from", None)
-    ckpt_dir = Path(train_cfg.get("checkpoint_dir", "outputs/checkpoints"))
-    candidate_path: Optional[Path] = None
-
-    if explicit_ckpt:
-        if isinstance(explicit_ckpt, bool):
-            candidate_path = ckpt_dir / "best_checkpoint.pt"
-            if not candidate_path.is_file():
-                candidate_path = ckpt_dir / "latest_checkpoint.pt"
-        else:
-            candidate_path = Path(str(explicit_ckpt))
-            if not candidate_path.is_file():
-                raise FileNotFoundError(f"Configured checkpoint file not found: '{candidate_path}'")
-    else:
-        for fname in ("best_checkpoint.pt", "latest_checkpoint.pt"):
-            cand = ckpt_dir / fname
-            if cand.is_file():
-                candidate_path = cand
-                break
-
-    if candidate_path is not None and candidate_path.is_file():
-        payload = torch.load(candidate_path, map_location=device, weights_only=False)
-        if isinstance(payload, dict) and "model_state_dict" in payload:
-            load_checkpoint(filepath=candidate_path, model=model, device=device)
-        else:
-            model.load_state_dict(payload)
-            model.to(device)
-        print(f"[Weights] Loaded checkpoint from '{candidate_path}'.")
-        return str(candidate_path)
-
-    print(
-        "[Warning] No trained checkpoint found; running with freshly initialized weights. "
-        "Pass `evaluation.checkpoint_path=path/to/best_checkpoint.pt` to evaluate a trained model."
+def _run_train(cfg: DictConfig) -> None:
+    model = ModelFactory.create_model(cfg)
+    train_loader, val_loader = create_dataloaders(cfg)
+    opt = OptimizerFactory.create_optimizer(model=model, cfg=cfg.training)
+    resumed_run_id = _resolve_resume_run_id(cfg.training, "outputs/checkpoints")
+    start_run(
+        cfg,
+        job_type="train",
+        run_id=resumed_run_id,
+        resume="allow" if resumed_run_id else None,
     )
-    model.to(device)
-    return None
-
-
-def _run_evaluation_and_visualizations(
-    model: torch.nn.Module,
-    dataloader: torch.utils.data.DataLoader,
-    cfg: DictConfig,
-    device: torch.device,
-    split_name: str,
-) -> dict:
-    eval_cfg = cfg.get("evaluation", {}) or {}
-    model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower()
-    out_dir = Path(eval_cfg.get("output_dir", "outputs/evaluation")) / model_name
-    fig_dir = Path(eval_cfg.get("figures_dir", "outputs/figures/evaluation")) / model_name
-
-    class_names = get_dataset_class_names(dataloader.dataset)
-    results = evaluate_classifier(
-        model=model,
-        dataloader=dataloader,
-        device=device,
-        class_names=class_names,
-        save_dir=out_dir,
-        model_name=model_name,
-        split_name=split_name,
-    )
-
-    cm_fig = plot_confusion_matrix(
-        results["confusion_matrix"],
-        save_path=fig_dir / f"confusion_matrix_{split_name}.png",
-        class_names=class_names,
-        title=f"Confusion Matrix — {model_name} ({split_name} split)",
-    )
-    diag_fig = plot_evaluation_diagnostics(
-        results,
-        save_path=fig_dir / f"evaluation_diagnostics_{split_name}.png",
-        title=f"Species F1 Distribution & Top Confusions — {model_name} ({split_name} split)",
-    )
-
-    top5_str = (
-        f" | Top-5 Acc: {results['top5_accuracy'] * 100:.2f}%"
-        if results.get("top5_accuracy") is not None
-        else ""
-    )
-    print(
-        f"[{split_name.upper()} Eval] Loss: {results['loss']:.4f} | "
-        f"Top-1 Acc: {results['accuracy'] * 100:.2f}%{top5_str} | "
-        f"Macro F1: {results['macro_f1'] * 100:.2f}% | "
-        f"Macro Prec: {results['macro_precision'] * 100:.2f}% | "
-        f"Macro Rec: {results['macro_recall'] * 100:.2f}%"
-    )
-    print(f"[{split_name.upper()} Eval] Report  : {results.get('report_markdown_path')}")
-    print(f"[{split_name.upper()} Eval] Figures : {cm_fig}, {diag_fig}")
-
-    if wandb.run is not None:
-        wandb.log(
-            {
-                f"{split_name}/confusion_matrix_plot": wandb.Image(str(cm_fig)),
-                f"{split_name}/diagnostics_plot": wandb.Image(str(diag_fig)),
-            }
-        )
-
-    if bool(eval_cfg.get("run_gradcam", True)):
-        try:
-            gradcam_figs = generate_and_plot_gradcam_analysis(
-                model=model,
-                dataloader=dataloader,
-                save_dir=fig_dir,
-                device=device,
-                class_names=class_names,
-                target_layer=eval_cfg.get("gradcam_target_layer", None),
-                num_correct=int(eval_cfg.get("gradcam_num_correct", 4)),
-                num_wrong=int(eval_cfg.get("gradcam_num_wrong", 4)),
-                model_name=model_name,
-            )
-            print(
-                f"[Grad-CAM] Layer '{gradcam_figs['target_layer']}' figures saved:\n"
-                f"  - Correct : {gradcam_figs['correct_figure']}\n"
-                f"  - Wrong   : {gradcam_figs['wrong_figure']}"
-            )
-        except ValueError as exc:
-            print(f"[Grad-CAM] Skipped ({exc})")
-
-    return results
-
-
-def _run_single_image_prediction(
-    model: torch.nn.Module,
-    cfg: DictConfig,
-    device: torch.device,
-) -> None:
-    eval_cfg = cfg.get("evaluation", {}) or {}
-    data_cfg = cfg.get("data", {}) or {}
-    img_path_raw = eval_cfg.get("image_path", None)
-    if not img_path_raw:
-        raise ValueError(
-            "Single-image inference requires `evaluation.image_path=path/to/bird.jpg`."
-        )
-    img_path = Path(str(img_path_raw))
-    if not img_path.is_file():
-        raise FileNotFoundError(f"Input image not found at '{img_path}'.")
-
-    image_size = int(data_cfg.get("image_size", 224))
-    _, val_transform = get_cub200_transforms(image_size=image_size)
-    with Image.open(img_path) as opened:
-        pil_rgb = opened.convert("RGB")
-    input_tensor = val_transform(pil_rgb)
-
-    cub_dir = Path(data_cfg.get("data_dir", "data")) / CUB_EXTRACTED_FOLDER
-    class_names = load_cub200_class_names(cub_dir)
-
-    model.to(device)
-    model.eval()
-    with torch.no_grad():
-        logits = model(input_tensor.unsqueeze(0).to(device))
-        probs = torch.softmax(logits, dim=1)[0]
-        top_probs, top_ids = probs.topk(min(5, probs.numel()))
-
-    print(f"\nPredictions for '{img_path.name}':")
-    for rank, (cid, p) in enumerate(zip(top_ids.tolist(), top_probs.tolist()), start=1):
-        species = class_names[cid] if cid < len(class_names) else f"Species_{cid:03d}"
-        print(f"  {rank}. {species} (class {cid}) — {p * 100:.2f}%")
-
-    pred_cid = int(top_ids[0].item())
-    pred_prob = float(top_probs[0].item())
-    fig_dir = Path(eval_cfg.get("figures_dir", "outputs/figures/evaluation")) / "predictions"
     try:
-        with GradCAM(model=model, target_layer=eval_cfg.get("gradcam_target_layer", None)) as cam:
-            cam_res = cam.generate(input_tensor)
-            rgb = denormalize_tensor(input_tensor)
-            hm = cam_res["heatmaps"][0]
-            hm_rgb, overlay = overlay_heatmap(rgb, hm)
-            out_fig = plot_gradcam_predictions(
-                [
-                    {
-                        "image_rgb": rgb,
-                        "heatmap": hm,
-                        "heatmap_rgb": hm_rgb,
-                        "overlay_rgb": overlay,
-                        "true_class": pred_cid,
-                        "pred_class": pred_cid,
-                        "pred_prob": pred_prob,
-                        "is_correct": True,
-                    }
-                ],
-                save_path=fig_dir / f"gradcam_predict_{img_path.stem}.png",
-                class_names=class_names,
-                title=f"Prediction & Grad-CAM Explanation — {img_path.name}",
+        train(
+            model=model,
+            opt=opt,
+            train_loader=train_loader,
+            val_loader=val_loader,
+            cfg=cfg,
+        )
+    finally:
+        finish_run()
+
+
+def _run_tune(cfg: DictConfig) -> None:
+    train_loader, val_loader = create_dataloaders(cfg)
+
+    def _sweep_trial() -> None:
+        with sweep_trial(cfg) as sweep_cfg:
+            trial_model = ModelFactory.create_model(cfg)
+            trial_train_cfg = {
+                **cfg.training,
+                "lr": sweep_cfg.lr,
+                "weight_decay": sweep_cfg.weight_decay,
+            }
+            opt = OptimizerFactory.create_optimizer(model=trial_model, cfg=trial_train_cfg)
+            train(
+                model=trial_model,
+                opt=opt,
+                train_loader=train_loader,
+                val_loader=val_loader,
+                cfg=cfg,
             )
-            print(f"[Grad-CAM] Saved explanation overlay to: {out_fig}")
-    except ValueError as exc:
-        print(f"[Grad-CAM] Skipped ({exc})")
+
+    run_sweep(cfg, trial_fn=_sweep_trial)
+
+
+def _run_validate(cfg: DictConfig) -> None:
+    model = ModelFactory.create_model(cfg)
+    _, val_loader = create_dataloaders(cfg)
+    device = resolve_device(cfg)
+    model.to(device)
+    val_loss, val_acc = validate(
+        model=model,
+        val_loader=val_loader,
+        criterion=torch.nn.CrossEntropyLoss(),
+        device=device,
+    )
+    print(f"Validation Loss: {val_loss:.4f} | Validation Acc: {val_acc:.4f}")
+
+
+def _run_test(cfg: DictConfig) -> None:
+    model = ModelFactory.create_model(cfg)
+    test_loader = create_test_dataloader(cfg)
+    evaluate_on_test(
+        model=model,
+        test_loader=test_loader,
+        cfg=cfg,
+        artifact_name=cfg.get("artifact_name"),
+    )
+
+
+def _build_colorization_skeleton(cfg: DictConfig, device: torch.device):
+    """Build a ColorizationModel without downloading classification encoder weights."""
+    cfg_dict: Dict[str, Any] = (
+        OmegaConf.to_container(cfg, resolve=True)
+        if isinstance(cfg, DictConfig)
+        else (dict(cfg) if is_mapping_config(cfg) else {})
+    )
+    color_cfg = dict(cfg_dict.get("colorization") or {})
+    color_cfg["encoder_source"] = "none"
+    cfg_dict["colorization"] = color_cfg
+    return build_colorization_model(cfg_dict, device=device)
+
+
+def _run_colorization_train(cfg: DictConfig) -> None:
+    color_cfg = get_section(cfg, "colorization")
+    device = resolve_device(cfg, device=color_cfg.get("device"))
+    model = build_colorization_model(cfg, device=device)
+    train_loader, val_loader = create_colorization_dataloaders(cfg)
+    opt = OptimizerFactory.create_optimizer(model=model, cfg=color_cfg)
+    resumed_run_id = _resolve_resume_run_id(color_cfg, "outputs/checkpoints/colorization")
+    start_run(
+        cfg,
+        job_type="colorization-train",
+        run_id=resumed_run_id,
+        resume="allow" if resumed_run_id else None,
+    )
+    try:
+        train_colorization(
+            model=model,
+            opt=opt,
+            train_loader=train_loader,
+            val_loader=val_loader,
+            cfg=cfg,
+            device=device,
+        )
+    finally:
+        finish_run()
+
+
+def _run_colorization_validate(cfg: DictConfig) -> None:
+    color_cfg = get_section(cfg, "colorization")
+    device = resolve_device(cfg, device=color_cfg.get("device"))
+    model = build_colorization_model(cfg, device=device)
+    model.to(device)
+    _, val_loader = create_colorization_dataloaders(cfg)
+    criterion = build_colorization_criterion(str(color_cfg.get("loss", "l1")))
+    metrics = evaluate_colorization(
+        model=model,
+        loader=val_loader,
+        criterion=criterion,
+        device=device,
+    )
+    print(
+        f"Colorization Validation -> "
+        f"Loss: {metrics['loss']:.4f} | PSNR: {metrics['psnr']:.2f} dB | MAE: {metrics['mae']:.4f}"
+    )
+
+
+def _run_colorization_test(cfg: DictConfig) -> None:
+    color_cfg = get_section(cfg, "colorization")
+    device = resolve_device(cfg, device=color_cfg.get("device"))
+    model = _build_colorization_skeleton(cfg, device=device)
+    test_loader = create_colorization_test_dataloader(cfg)
+    criterion = build_colorization_criterion(str(color_cfg.get("loss", "l1")))
+    evaluate_colorization_on_test(
+        model=model,
+        test_loader=test_loader,
+        cfg=cfg,
+        artifact_name=cfg.get("artifact_name"),
+        criterion=criterion,
+        device=device,
+    )
+
+
+def _run_colorization_predict(cfg: DictConfig) -> None:
+    image_path = cfg.get("image_path")
+    if not image_path:
+        raise ValueError(
+            "`image_path` must be set when running `task=colorization run_mode=predict`. "
+            "Hint: python src/cli.py task=colorization run_mode=predict image_path=path/to/bird.jpg"
+        )
+
+    color_cfg = get_section(cfg, "colorization")
+    default_out = (
+        Path(color_cfg.get("viz_dir", "outputs/colorization"))
+        / f"{Path(str(image_path)).stem}_colorized.png"
+    )
+    output_path = cfg.get("output_path") or str(default_out)
+
+    device = resolve_device(cfg, device=color_cfg.get("device"))
+    model = _build_colorization_skeleton(cfg, device=device)
+    predict_colorization_image(
+        model=model,
+        image_path=image_path,
+        output_path=output_path,
+        cfg=cfg,
+        artifact_name=cfg.get("artifact_name"),
+        device=device,
+    )
+
+
+def _build_captioning_skeleton(cfg: DictConfig, vocab, device: torch.device):
+    """Build an ImageCaptioner without downloading classification encoder weights."""
+    cfg_dict: Dict[str, Any] = (
+        OmegaConf.to_container(cfg, resolve=True)
+        if isinstance(cfg, DictConfig)
+        else (dict(cfg) if is_mapping_config(cfg) else {})
+    )
+    cap_cfg = dict(cfg_dict.get("captioning") or {})
+    cap_cfg["encoder_source"] = "none"
+    cfg_dict["captioning"] = cap_cfg
+    return build_captioning_model(
+        cfg_dict,
+        vocab_size=len(vocab),
+        pad_idx=vocab.pad_idx,
+        bos_idx=vocab.bos_idx,
+        eos_idx=vocab.eos_idx,
+        device=device,
+    )
+
+
+def _run_captioning_train(cfg: DictConfig) -> None:
+    cap_cfg = get_section(cfg, "captioning")
+    device = resolve_device(cfg, device=cap_cfg.get("device"))
+    saved_vocab = peek_captioning_vocab(cfg, default_filename="latest_checkpoint.pt")
+    train_loader, val_loader, vocab = create_captioning_dataloaders(cfg, vocab=saved_vocab)
+    model = build_captioning_model(
+        cfg,
+        vocab_size=len(vocab),
+        pad_idx=vocab.pad_idx,
+        bos_idx=vocab.bos_idx,
+        eos_idx=vocab.eos_idx,
+        device=device,
+    )
+    opt = OptimizerFactory.create_optimizer(model=model, cfg=cap_cfg)
+    resumed_run_id = _resolve_resume_run_id(cap_cfg, "outputs/checkpoints/captioning")
+    start_run(
+        cfg,
+        job_type="captioning-train",
+        run_id=resumed_run_id,
+        resume="allow" if resumed_run_id else None,
+    )
+    try:
+        train_captioning(
+            model=model,
+            opt=opt,
+            train_loader=train_loader,
+            vocab=vocab,
+            val_loader=val_loader,
+            cfg=cfg,
+            device=device,
+        )
+    finally:
+        finish_run()
+
+
+def _run_captioning_validate(cfg: DictConfig) -> None:
+    cap_cfg = get_section(cfg, "captioning")
+    device = resolve_device(cfg, device=cap_cfg.get("device"))
+    saved_vocab = peek_captioning_vocab(cfg)
+    _, val_loader, vocab = create_captioning_dataloaders(cfg, vocab=saved_vocab)
+    model = build_captioning_model(
+        cfg,
+        vocab_size=len(vocab),
+        pad_idx=vocab.pad_idx,
+        bos_idx=vocab.bos_idx,
+        eos_idx=vocab.eos_idx,
+        device=device,
+    )
+    model.to(device)
+    criterion = torch.nn.CrossEntropyLoss(ignore_index=vocab.pad_idx)
+    metrics = evaluate_captioning(
+        model=model,
+        loader=val_loader,
+        vocab=vocab,
+        criterion=criterion,
+        device=device,
+        max_len=int(cap_cfg.get("max_len", 36)),
+    )
+    print(
+        f"Captioning Validation -> "
+        f"Loss: {metrics['loss']:.4f} | PPL: {metrics['perplexity']:.2f} | "
+        f"BLEU-1: {metrics['bleu1']:.4f} | BLEU-4: {metrics['bleu4']:.4f} | "
+        f"ROUGE-L: {metrics['rouge_l']:.4f}"
+    )
+
+
+def _run_captioning_test(cfg: DictConfig) -> None:
+    cap_cfg = get_section(cfg, "captioning")
+    device = resolve_device(cfg, device=cap_cfg.get("device"))
+    vocab = peek_captioning_vocab(cfg)
+    if vocab is None:
+        _, _, vocab = create_captioning_dataloaders(cfg)
+    model = _build_captioning_skeleton(cfg, vocab=vocab, device=device)
+    test_loader = create_captioning_test_dataloader(cfg, vocab=vocab)
+    criterion = torch.nn.CrossEntropyLoss(ignore_index=vocab.pad_idx)
+    evaluate_captioning_on_test(
+        model=model,
+        test_loader=test_loader,
+        vocab=vocab,
+        cfg=cfg,
+        artifact_name=cfg.get("artifact_name"),
+        criterion=criterion,
+        device=device,
+    )
+
+
+def _run_captioning_predict(cfg: DictConfig) -> None:
+    image_path = cfg.get("image_path")
+    if not image_path:
+        raise ValueError(
+            "`image_path` must be set when running `task=captioning run_mode=predict`. "
+            "Hint: python src/cli.py task=captioning run_mode=predict image_path=path/to/bird.jpg"
+        )
+
+    cap_cfg = get_section(cfg, "captioning")
+    default_out = (
+        Path(cap_cfg.get("viz_dir", "outputs/captioning"))
+        / f"{Path(str(image_path)).stem}_caption.png"
+    )
+    output_path = cfg.get("output_path") or str(default_out)
+
+    device = resolve_device(cfg, device=cap_cfg.get("device"))
+    vocab = peek_captioning_vocab(cfg)
+    if vocab is None:
+        _, _, vocab = create_captioning_dataloaders(cfg)
+    model = _build_captioning_skeleton(cfg, vocab=vocab, device=device)
+    predict_caption_image(
+        model=model,
+        image_path=image_path,
+        vocab=vocab,
+        output_path=output_path,
+        cfg=cfg,
+        artifact_name=cfg.get("artifact_name"),
+        device=device,
+    )
+
+
+_TASK_HANDLERS: Dict[str, Dict[str, Callable[[DictConfig], None]]] = {
+    "classification": {
+        "train": _run_train,
+        "tune": _run_tune,
+        "sweep": _run_tune,
+        "val": _run_validate,
+        "validate": _run_validate,
+        "eval": _run_validate,
+        "test": _run_test,
+        "evaluate": _run_test,
+    },
+    "colorization": {
+        "train": _run_colorization_train,
+        "val": _run_colorization_validate,
+        "validate": _run_colorization_validate,
+        "eval": _run_colorization_validate,
+        "test": _run_colorization_test,
+        "evaluate": _run_colorization_test,
+        "predict": _run_colorization_predict,
+        "infer": _run_colorization_predict,
+    },
+    "captioning": {
+        "train": _run_captioning_train,
+        "val": _run_captioning_validate,
+        "validate": _run_captioning_validate,
+        "eval": _run_captioning_validate,
+        "test": _run_captioning_test,
+        "evaluate": _run_captioning_test,
+        "predict": _run_captioning_predict,
+        "infer": _run_captioning_predict,
+    },
+}
+
+
+def dispatch_run_mode(cfg: DictConfig) -> None:
+    """Dispatch execution based on `cfg.task` and `cfg.run_mode`."""
+    task = str(cfg.get("task", "classification")).strip().lower()
+    if task not in _TASK_HANDLERS:
+        raise ValueError(
+            f"Unsupported task: '{task}'. Expected one of {list(_TASK_HANDLERS.keys())}. "
+            "Hint: python src/cli.py task=colorization run_mode=train (or pass --options)"
+        )
+
+    run_mode = str(cfg.get("run_mode", "train")).strip().lower()
+    handler = _TASK_HANDLERS[task].get(run_mode)
+    if handler is None:
+        supported = list(_TASK_HANDLERS[task].keys())
+        raise ValueError(
+            f"Unsupported run_mode '{run_mode}' for task '{task}'. Expected one of {supported}. "
+            f"Hint: python src/cli.py task={task} run_mode={supported[0]} (or pass --options)"
+        )
+    handler(cfg)
 
 
 @hydra.main(version_base=None, config_path="../config", config_name="main")
@@ -338,113 +689,22 @@ def feathercam(cfg: DictConfig):
     load_dotenv()
     OmegaConf.set_readonly(cfg, True)
 
-    seed_everything(int(cfg.get("seed", 42)))
     review_config(cfg)
 
-    if bool(cfg.get("confirm", True)) and not confirm_execution():
+    if not confirm_execution():
         print("Aborted by user.")
         return
 
-    run_mode = str(cfg.get("run_mode", "train")).strip().lower()
+    dispatch_run_mode(cfg)
 
-    if run_mode == "eda":
-        run_eda(cfg)
+
+def main() -> None:
+    """Entry point supporting `--options` / `-o` before Hydra initialization."""
+    if any(arg in ("--options", "-o") for arg in sys.argv[1:]):
+        print(format_options_help())
         return
-
-    default_device = "cuda" if torch.cuda.is_available() else "cpu"
-    device = torch.device(cfg.training.get("device", cfg.get("device", default_device)))
-    model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower()
-    model = ModelFactory.create_model(cfg)
-
-    if run_mode == "predict":
-        _maybe_load_trained_weights(model=model, cfg=cfg, device=device)
-        _run_single_image_prediction(model=model, cfg=cfg, device=device)
-        return
-
-    eval_cfg = cfg.get("evaluation", {}) or {}
-    eval_split = str(eval_cfg.get("split", "val")).strip().lower()
-
-    if run_mode == "train":
-        train_loader, val_loader = create_dataloaders(cfg)
-        opt = OptimizerFactory.create_optimizer(model=model, cfg=cfg.training)
-        wandb.init(
-            entity=cfg.tracker.get("entity"),
-            project=cfg.tracker.get("project"),
-            job_type=run_mode,
-            config=OmegaConf.to_container(cfg, resolve=True),
-        )
-        try:
-            history = train(
-                model=model,
-                opt=opt,
-                train_loader=train_loader,
-                val_loader=val_loader,
-                cfg=cfg,
-            )
-            curves_path = plot_training_curves(
-                history=history,
-                save_path=Path("outputs/figures/training") / f"{model_name}_training_curves.png",
-                title=f"Training vs. Validation Curves — {model_name}",
-            )
-            print(f"[Plots] Saved training curves to: {curves_path}")
-            if wandb.run is not None:
-                wandb.log({"training/curves_plot": wandb.Image(str(curves_path))})
-
-            _run_evaluation_and_visualizations(
-                model=model,
-                dataloader=val_loader,
-                cfg=cfg,
-                device=device,
-                split_name="val",
-            )
-        finally:
-            wandb.finish()
-
-    elif run_mode in ("val", "validate", "eval"):
-        _maybe_load_trained_weights(model=model, cfg=cfg, device=device)
-        if eval_split == "test":
-            target_loader = create_test_dataloader(cfg)
-        else:
-            _, target_loader = create_dataloaders(cfg)
-        _run_evaluation_and_visualizations(
-            model=model,
-            dataloader=target_loader,
-            cfg=cfg,
-            device=device,
-            split_name=eval_split,
-        )
-
-    elif run_mode == "gradcam":
-        _maybe_load_trained_weights(model=model, cfg=cfg, device=device)
-        if eval_split == "test":
-            target_loader = create_test_dataloader(cfg)
-        else:
-            _, target_loader = create_dataloaders(cfg)
-        class_names = get_dataset_class_names(target_loader.dataset)
-        fig_dir = Path(eval_cfg.get("figures_dir", "outputs/figures/evaluation")) / model_name
-        gradcam_figs = generate_and_plot_gradcam_analysis(
-            model=model,
-            dataloader=target_loader,
-            save_dir=fig_dir,
-            device=device,
-            class_names=class_names,
-            target_layer=eval_cfg.get("gradcam_target_layer", None),
-            num_correct=int(eval_cfg.get("gradcam_num_correct", 4)),
-            num_wrong=int(eval_cfg.get("gradcam_num_wrong", 4)),
-            model_name=model_name,
-        )
-        print(
-            f"[Grad-CAM] Layer '{gradcam_figs['target_layer']}' figures saved:\n"
-            f"  - Correct : {gradcam_figs['correct_figure']}\n"
-            f"  - Wrong   : {gradcam_figs['wrong_figure']}"
-        )
-
-    else:
-        raise ValueError(
-            f"Unsupported run_mode: '{run_mode}'. "
-            "Expected one of: 'train', 'validate', 'eda', 'gradcam', 'predict'."
-        )
+    feathercam()
 
 
 if __name__ == "__main__":
-    feathercam()
+    main()
