@@ -333,3 +333,23 @@ def test_log_model_summary_records_learnable_params(monkeypatch):
         "model/trainable_params": expected_trainable,
     }
     assert summary_store == stats
+
+
+def test_classification_backbone_lr_resolution():
+    from src.cli import _resolve_classification_backbone_lr
+
+    # Auto mode (backbone_lr=None): custom_cnn matches lr, convnext uses 1e-5
+    assert _resolve_classification_backbone_lr("custom_cnn", {"backbone_lr": None}, 3e-3) == pytest.approx(3e-3)
+    assert _resolve_classification_backbone_lr("convnext", {"backbone_lr": None}, 3e-3) == pytest.approx(1e-5)
+
+    # Explicit override is always respected
+    assert _resolve_classification_backbone_lr("custom_cnn", {"backbone_lr": 5e-4}, 3e-3) == pytest.approx(5e-4)
+    assert _resolve_classification_backbone_lr("convnext", {"backbone_lr": 2e-4}, 3e-3) == pytest.approx(2e-4)
+
+    # OptimizerFactory gives full lr to all FeatherNext param groups when resolved
+    model = FeatherNext(num_blocks=[1, 1], cardinality=2, base_width=2, base_channels=16, num_classes=5)
+    resolved_blr = _resolve_classification_backbone_lr("custom_cnn", {"backbone_lr": None}, 2e-3)
+    opt = OptimizerFactory.create_optimizer(
+        model, {"optimizer": "adamw", "lr": 2e-3, "backbone_lr": resolved_blr}
+    )
+    assert all(group["lr"] == pytest.approx(2e-3) for group in opt.param_groups)

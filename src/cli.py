@@ -97,8 +97,8 @@ def format_options_help() -> str:
         "",
         "Classification overrides (task=classification):",
         f"  training.optimizer=<val>              {optimizers}",
-        "  training.lr=<float>                   Head learning rate (default: 0.001)",
-        "  training.backbone_lr=<float>          Backbone learning rate (default: 1e-5)",
+        "  training.lr=<float>                   LR (full model for custom_cnn, head for convnext; default: 0.001)",
+        "  training.backbone_lr=<float|null>     Backbone LR (null = lr for custom_cnn, 1e-5 for convnext)",
         "  training.epochs=<int>                 Number of epochs (default: 10)",
         "  training.batch_size=<int>             Batch size (default: 32)",
         "  training.resume_from=<bool|path>      null | true | <path/to/ckpt.pt>",
@@ -282,8 +282,21 @@ def review_config(cfg: DictConfig) -> None:
     else:
         print("  Training Hyperparameters:")
         print(f"    Optimizer    : {train_cfg.get('optimizer', 'N/A')}  [{opt_choices}]")
+        effective_lr = float(train_cfg.get("lr", 1e-3))
+        effective_backbone_lr = _resolve_classification_backbone_lr(
+            model_name, train_cfg, effective_lr
+        )
+        backbone_lr_note = (
+            ""
+            if train_cfg.get("backbone_lr") is not None
+            else (
+                "  (auto: pretrained convnext)"
+                if str(model_name).strip().lower() == "convnext"
+                else f"  (auto: matches lr for {model_name})"
+            )
+        )
         print(f"    Head LR      : {train_cfg.get('lr', 'N/A')}")
-        print(f"    Backbone LR  : {train_cfg.get('backbone_lr', 1e-5)}")
+        print(f"    Backbone LR  : {effective_backbone_lr}{backbone_lr_note}")
         print(f"    Weight Decay : {train_cfg.get('weight_decay', 'N/A')}")
         print(f"    Betas        : {train_cfg.get('betas', 'N/A')}")
         print(f"    Eps          : {train_cfg.get('eps', 'N/A')}")
@@ -347,10 +360,30 @@ def _resolve_resume_run_id(
     return peek_checkpoint_run_id(ckpt_path)
 
 
+def _resolve_classification_backbone_lr(
+    model_name: str,
+    train_cfg: Union[Dict[str, Any], DictConfig],
+    lr: float,
+) -> float:
+    """Resolve backbone LR: honor explicit override, else 1e-5 for pretrained convnext or `lr` from scratch."""
+    explicit = train_cfg.get("backbone_lr") if is_mapping_config(train_cfg) else None
+    if explicit is not None:
+        return float(explicit)
+    if str(model_name).strip().lower() == "convnext":
+        return 1e-5
+    return float(lr)
+
+
 def _run_train(cfg: DictConfig) -> None:
     model = ModelFactory.create_model(cfg)
     train_loader, val_loader = create_dataloaders(cfg)
-    opt = OptimizerFactory.create_optimizer(model=model, cfg=cfg.training)
+    model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower()
+    train_lr = float(cfg.training.get("lr", 1e-3))
+    opt_cfg = {
+        **cfg.training,
+        "backbone_lr": _resolve_classification_backbone_lr(model_name, cfg.training, train_lr),
+    }
+    opt = OptimizerFactory.create_optimizer(model=model, cfg=opt_cfg)
     resumed_run_id = _resolve_resume_run_id(cfg.training, "outputs/checkpoints")
     start_run(
         cfg,
@@ -372,6 +405,7 @@ def _run_train(cfg: DictConfig) -> None:
 
 def _run_tune(cfg: DictConfig) -> None:
     train_loader, val_loader = create_dataloaders(cfg)
+    model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower()
 
     def _sweep_trial() -> None:
         with sweep_trial(cfg) as sweep_cfg:
@@ -389,9 +423,13 @@ def _run_tune(cfg: DictConfig) -> None:
             trial_cfg["model"] = trial_model_cfg
 
             trial_model = ModelFactory.create_model(trial_cfg)
+            trial_lr = float(getattr(sweep_cfg, "lr", cfg.training.lr))
             trial_train_cfg = {
                 **cfg.training,
-                "lr": getattr(sweep_cfg, "lr", cfg.training.lr),
+                "lr": trial_lr,
+                "backbone_lr": _resolve_classification_backbone_lr(
+                    model_name, cfg.training, trial_lr
+                ),
                 "weight_decay": getattr(sweep_cfg, "weight_decay", cfg.training.weight_decay),
                 "checkpoint_dir": None,
                 "log_artifacts": False,
