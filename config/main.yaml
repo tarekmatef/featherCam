@@ -11,6 +11,12 @@ defaults:
 # seed: 42
 task: classification # Options: "classification", "colorization", "captioning"
 model_name: custom_cnn
+model:
+  num_blocks: [2, 3, 4, 6, 4, 3]
+  cardinality: 8
+  base_width: 4
+  base_channels: 64
+  num_classes: 200
 run_mode: train
 artifact_name: null
 image_path: null
@@ -41,6 +47,12 @@ hydra:
         training.epochs / batch_size     Training epochs / batch size
         training.resume_from             true (latest_checkpoint.pt) or <path.pt>
         training.early_stopping.monitor  val_loss | val_acc
+
+      Key model.* options (model_name=custom_cnn / FeatherNext):
+        model.num_blocks                 Blocks per stage, e.g. [2,3,4,6,4,3] (depth)
+        model.cardinality                Grouped conv cardinality / groups (breadth)
+        model.base_width                 Channels per group in stage 0 (breadth)
+        model.base_channels              Stem / stage 0 output channels (default: 64)
 
       Key colorization.* options (task=colorization):
         colorization.encoder_name        convnext | mock

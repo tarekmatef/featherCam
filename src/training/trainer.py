@@ -18,6 +18,7 @@ from src.tracking.wandb_tracker import (
     is_run_active,
     load_model_from_wandb,
     log_metrics,
+    log_model_summary,
     save_model_to_wandb,
     watch_model,
 )
@@ -197,6 +198,7 @@ def train(
 
     metrics: Dict[str, Any] = {}
     watch_model(model, log="gradients", log_freq=100)
+    log_model_summary(model)
 
     for epoch in range(start_epoch, epochs + 1):
         train_loss, train_acc = train_one_epoch(
@@ -282,7 +284,7 @@ def train(
         model.load_state_dict(early_stopping.best_state_dict)
         model.to(resolved_device)
 
-    if is_run_active():
+    if is_run_active() and bool(train_cfg.get("log_artifacts", True)):
         model_name = (
             str(cfg.get("model_name", "model")).strip().lower()
             if is_mapping_config(cfg)

@@ -16,3 +16,5 @@ early_stopping:
   min_delta: 0.0
   restore_best_weights: true
 sweep_count: 10
+sweep_method: "both"     # Options: "grid", "random", "both", "bayes"
+sweep_scope: "all"       # Options: "arch", "optim", "all"

@@ -1,9 +1,33 @@
+import inspect
 from typing import Any, Callable, Dict, List, Union
 
 from omegaconf import DictConfig
 from torch import nn
 
+from src.config_utils import get_section
+
 from .customcnn import FeatherCam, FeatherNext, MockFeatherCam
+
+
+def _build_custom_cnn(
+    cfg: Union[Dict[str, Any], DictConfig, None] = None,
+) -> nn.Module:
+    """Build `FeatherNext` using optional architecture hyperparameters from `cfg.model`."""
+    model_cfg = get_section(cfg, "model")
+    kwargs: Dict[str, Any] = {}
+    if model_cfg.get("num_blocks") is not None:
+        kwargs["num_blocks"] = list(model_cfg["num_blocks"])
+    if model_cfg.get("cardinality") is not None:
+        kwargs["cardinality"] = int(model_cfg["cardinality"])
+    elif model_cfg.get("groups") is not None:
+        kwargs["cardinality"] = int(model_cfg["groups"])
+    if model_cfg.get("base_width") is not None:
+        kwargs["base_width"] = int(model_cfg["base_width"])
+    if model_cfg.get("base_channels") is not None:
+        kwargs["base_channels"] = int(model_cfg["base_channels"])
+    if model_cfg.get("num_classes") is not None:
+        kwargs["num_classes"] = int(model_cfg["num_classes"])
+    return FeatherNext(**kwargs)
 
 
 def _build_convnext() -> nn.Module:
@@ -27,8 +51,8 @@ class ModelFactory:
     Factory to instantiate PyTorch NN from configuration.
     """
 
-    _MODELS: Dict[str, Callable[[], nn.Module]] = {
-        "custom_cnn": FeatherNext,
+    _MODELS: Dict[str, Callable[..., nn.Module]] = {
+        "custom_cnn": _build_custom_cnn,
         "convnext": _build_convnext,
         "mock": MockFeatherCam,
     }
@@ -39,7 +63,7 @@ class ModelFactory:
         return list(cls._MODELS.keys())
 
     @classmethod
-    def register(cls, name: str, builder: Callable[[], nn.Module]) -> None:
+    def register(cls, name: str, builder: Callable[..., nn.Module]) -> None:
         """Register a model builder under `name`."""
         cls._MODELS[name.strip().lower()] = builder
 
@@ -56,4 +80,8 @@ class ModelFactory:
                 f"Supported options are: {list(cls._MODELS.keys())}"
             )
 
-        return cls._MODELS[model_name]()
+        builder = cls._MODELS[model_name]
+        params = inspect.signature(builder).parameters
+        if "cfg" in params:
+            return builder(cfg)
+        return builder()

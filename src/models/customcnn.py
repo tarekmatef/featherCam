@@ -1,3 +1,5 @@
+from typing import Optional, Sequence
+
 import torch
 from torch import nn
 
@@ -37,38 +39,86 @@ class ResNeXtStageBlock(nn.Module):
 
 
 class FeatherNext(nn.Module):
-    def __init__(self, num_classes=200, groups=8):
+    def __init__(
+        self,
+        num_blocks: Sequence[int] = (2, 3, 4, 6, 4, 3),
+        cardinality: int = 8,
+        base_width: int = 4,
+        base_channels: int = 64,
+        num_classes: int = 200,
+        groups: Optional[int] = None,
+    ):
         super().__init__()
+        if groups is not None:
+            cardinality = groups
+
+        blocks_per_stage = tuple(int(b) for b in num_blocks)
+        if not blocks_per_stage or any(b <= 0 for b in blocks_per_stage):
+            raise ValueError(
+                f"num_blocks must be a non-empty sequence of positive integers, got {num_blocks!r}"
+            )
+        if cardinality <= 0:
+            raise ValueError(f"cardinality must be positive, got {cardinality!r}")
+        if base_width <= 0:
+            raise ValueError(f"base_width must be positive, got {base_width!r}")
+        if base_channels <= 0:
+            raise ValueError(f"base_channels must be positive, got {base_channels!r}")
+
+        self.num_blocks = blocks_per_stage
+        self.cardinality = int(cardinality)
+        self.base_width = int(base_width)
+        self.base_channels = int(base_channels)
+        self.in_channels = self.base_channels
+
         # Stem: Keep 224x224 intact for fine texture capture
         self.stem = nn.Sequential(
-            nn.Conv2d(3, 64, kernel_size=3, stride=1, padding=1, bias=False),
-            nn.BatchNorm2d(64),
-            nn.GELU()
+            nn.Conv2d(3, self.base_channels, kernel_size=3, stride=1, padding=1, bias=False),
+            nn.BatchNorm2d(self.base_channels),
+            nn.GELU(),
         )
 
-        # Stage configs: (c_per_group, out_channels, num_blocks, stride_for_block0)
-        stage_specs = [
-            (4, 64, 2, 1),      # Stage 1: 224x224
-            (8, 128, 3, 2),     # Stage 2: 112x112
-            (16, 256, 4, 2),    # Stage 3: 56x56
-            (32, 512, 6, 2),    # Stage 4: 28x28
-            (64, 1024, 4, 2),   # Stage 5: 14x14
-            (128, 2048, 3, 2),  # Stage 6: 7x7
-        ]
-
+        # Build stages dynamically from num_blocks:
+        # Stage 0 keeps spatial resolution (stride=1); each subsequent stage doubles
+        # channels & per-group width and downsamples by 2 (stride=2 on block 0).
         self.stages = nn.ModuleList()
-        in_c = 64
-        for c_group, out_c, num_blocks, stride in stage_specs:
-            layers = []
-            for b_idx in range(num_blocks):
-                s = stride if b_idx == 0 else 1
-                curr_in = in_c if b_idx == 0 else out_c
-                layers.append(ResNeXtStageBlock(curr_in, c_group, groups, out_c, stride=s))
-            self.stages.append(nn.Sequential(*layers))
-            in_c = out_c
+        for stage_idx, stage_blocks in enumerate(self.num_blocks):
+            scale = 2 ** stage_idx
+            out_channels = self.base_channels * scale
+            c_per_group = self.base_width * scale
+            stride = 1 if stage_idx == 0 else 2
+            self.stages.append(
+                self.make_layer(
+                    num_blocks=stage_blocks,
+                    out_channels=out_channels,
+                    c_per_group=c_per_group,
+                    stride=stride,
+                )
+            )
 
         self.pool = nn.AdaptiveAvgPool2d((1, 1))
-        self.fc = nn.Linear(2048, num_classes)
+        self.fc = nn.Linear(self.in_channels, num_classes)
+
+    def make_layer(
+        self,
+        num_blocks: int,
+        out_channels: int,
+        c_per_group: int,
+        stride: int = 1,
+    ) -> nn.Sequential:
+        layers = []
+        for b_idx in range(num_blocks):
+            block_stride = stride if b_idx == 0 else 1
+            layers.append(
+                ResNeXtStageBlock(
+                    in_c=self.in_channels,
+                    c_per_group=c_per_group,
+                    groups=self.cardinality,
+                    out_c=out_channels,
+                    stride=block_stride,
+                )
+            )
+            self.in_channels = out_channels
+        return nn.Sequential(*layers)
 
     def forward(self, x):
         x = self.stem(x)

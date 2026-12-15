@@ -47,6 +47,7 @@ from src.tracking.wandb_tracker import (
     build_run_name,
     build_run_tags,
     finish_run,
+    resolve_sweep_project,
     run_sweep,
     start_run,
     sweep_trial,
@@ -102,6 +103,13 @@ def format_options_help() -> str:
         "  training.batch_size=<int>             Batch size (default: 32)",
         "  training.resume_from=<bool|path>      null | true | <path/to/ckpt.pt>",
         "  training.early_stopping.monitor=<m>   val_loss | val_acc",
+        "  training.sweep_method=<val>           grid | random | both | bayes (default: both)",
+        "  training.sweep_scope=<val>            arch | optim | all (default: all)",
+        "  training.sweep_count=<int>            Trials per sweep method (default: 10)",
+        "  model.num_blocks=[b1,b2,...]          FeatherNext blocks per stage (depth)",
+        "  model.cardinality=<int>               FeatherNext grouped conv groups (breadth)",
+        "  model.base_width=<int>                FeatherNext channels per group in stage 0",
+        "  model.base_channels=<int>             FeatherNext stem/stage 0 channels (default: 64)",
         "",
         "Colorization overrides (task=colorization):",
         f"  colorization.encoder_name=<val>       {enc_names}",
@@ -132,6 +140,7 @@ def format_options_help() -> str:
         "  captioning.early_stopping.monitor     val_loss | val_bleu4 | val_rouge_l",
         "",
         "Experiment Tracker (tracker.*):",
+        "  tracker.sweep_project=<str>           Isolated W&B project for sweeps (null = <project>-sweeps)",
         "  tracker.run_name=<str>                Custom W&B run name (null = auto)",
         "  tracker.group=<str>                   W&B group (null = cls-<model> / color-<enc>)",
         "  tracker.tags=[t1,t2]                  Extra W&B tags merged with auto tags",
@@ -197,6 +206,14 @@ def review_config(cfg: DictConfig) -> None:
     if task == "classification":
         model_choices = " | ".join(ModelFactory.available_models())
         print(f"  Model          : {model_name}  [{model_choices}]")
+        if str(model_name).strip().lower() == "custom_cnn":
+            model_cfg = get_section(cfg, "model")
+            print(
+                f"  ResNeXt Config : num_blocks={list(model_cfg.get('num_blocks', [2, 3, 4, 6, 4, 3]))}, "
+                f"cardinality={model_cfg.get('cardinality', 8)}, "
+                f"base_width={model_cfg.get('base_width', 4)}, "
+                f"base_channels={model_cfg.get('base_channels', 64)}"
+            )
     elif task == "captioning":
         enc_choices = " | ".join(COLORIZATION_ENCODERS)
         dec_choices = " | ".join(CAPTIONING_DECODERS)
@@ -274,12 +291,21 @@ def review_config(cfg: DictConfig) -> None:
         print(f"    Batch Size   : {train_cfg.get('batch_size', 'N/A')}")
         print(f"    Checkpoint   : {train_cfg.get('checkpoint_dir', 'outputs/checkpoints')}")
         print(f"    Resume From  : {train_cfg.get('resume_from', None)}  [null | true | <path.pt>]")
+        if str(run_mode).strip().lower() == "tune":
+            print(
+                f"    Sweep        : method={train_cfg.get('sweep_method', 'both')} "
+                f"[grid | random | both | bayes], "
+                f"scope={train_cfg.get('sweep_scope', 'all')} [arch | optim | all], "
+                f"count={train_cfg.get('sweep_count', 10)}"
+            )
         _print_early_stopping_summary(train_cfg.get("early_stopping", {}), "val_loss | val_acc")
 
     print("-" * 55)
     print("  Experiment Tracker (W&B):")
     print(f"    Entity       : {tracker_cfg.get('entity', 'N/A')}")
     print(f"    Project      : {tracker_cfg.get('project', 'N/A')}")
+    if str(run_mode).strip().lower() == "tune":
+        print(f"    Sweep Project: {resolve_sweep_project(cfg)}  (isolated from main project)")
     explicit_name = tracker_cfg.get("run_name")
     run_name_display = (
         str(explicit_name)
@@ -349,19 +375,35 @@ def _run_tune(cfg: DictConfig) -> None:
 
     def _sweep_trial() -> None:
         with sweep_trial(cfg) as sweep_cfg:
-            trial_model = ModelFactory.create_model(cfg)
+            trial_model_cfg = dict(get_section(cfg, "model"))
+            for key in ("num_blocks", "cardinality", "base_width", "base_channels"):
+                val = getattr(sweep_cfg, key, None)
+                if val is not None:
+                    trial_model_cfg[key] = list(val) if key == "num_blocks" else val
+
+            trial_cfg = (
+                OmegaConf.to_container(cfg, resolve=True)
+                if isinstance(cfg, DictConfig)
+                else dict(cfg)
+            )
+            trial_cfg["model"] = trial_model_cfg
+
+            trial_model = ModelFactory.create_model(trial_cfg)
             trial_train_cfg = {
                 **cfg.training,
-                "lr": sweep_cfg.lr,
-                "weight_decay": sweep_cfg.weight_decay,
+                "lr": getattr(sweep_cfg, "lr", cfg.training.lr),
+                "weight_decay": getattr(sweep_cfg, "weight_decay", cfg.training.weight_decay),
+                "checkpoint_dir": None,
+                "log_artifacts": False,
             }
+            trial_cfg["training"] = trial_train_cfg
             opt = OptimizerFactory.create_optimizer(model=trial_model, cfg=trial_train_cfg)
             train(
                 model=trial_model,
                 opt=opt,
                 train_loader=train_loader,
                 val_loader=val_loader,
-                cfg=cfg,
+                cfg=trial_cfg,
             )
 
     run_sweep(cfg, trial_fn=_sweep_trial)

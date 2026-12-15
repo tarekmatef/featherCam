@@ -1,6 +1,7 @@
 ---
 entity: "feathercam"
 project: "feathercam-cnn"
+sweep_project: null     # Defaults to "<project>-sweeps" so sweeps don't clutter main project
 run_name: null          # Auto-generated when null
 group: null             # Defaults to "<task>-<model/encoder>" when null
 tags: []                # Extra tags merged with automatic tags
