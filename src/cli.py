@@ -26,7 +26,11 @@ from src.data.colorization import (
     create_colorization_dataloaders,
     create_colorization_test_dataloader,
 )
-from src.data.cub200 import create_dataloaders, create_test_dataloader
+from src.data.cub200 import (
+    create_dataloaders,
+    create_test_dataloader,
+    get_cub200_transforms,
+)
 from src.evaluation.captioning_metrics import (
     evaluate_captioning,
     evaluate_captioning_on_test,
@@ -47,13 +51,21 @@ from src.tracking.wandb_tracker import (
     build_run_name,
     build_run_tags,
     finish_run,
+    load_model_from_wandb,
+    resolve_artifact_ref,
     resolve_sweep_project,
     run_sweep,
     start_run,
     sweep_trial,
 )
 from src.training.captioning_trainer import train_captioning
-from src.training.checkpoint import peek_checkpoint_run_id
+from src.training.checkpoint import load_checkpoint, peek_checkpoint_run_id
+from src.visualization.gradcam import (
+    GradCAM,
+    generate_gradcam_report,
+    load_cub_class_names,
+    save_gradcam_single,
+)
 from src.training.colorization_trainer import (
     build_colorization_criterion,
     train_colorization,
@@ -87,7 +99,7 @@ def format_options_help() -> str:
         "",
         "Top-level overrides:",
         f"  task=<val>            {tasks}",
-        "  run_mode=<val>        classification: train | tune | validate | test",
+        "  run_mode=<val>        classification: train | tune | validate | test | gradcam",
         "                        colorization:   train | validate | test | predict",
         "                        captioning:     train | validate | test | predict",
         f"  model_name=<val>      {models}   (classification)",
@@ -472,6 +484,77 @@ def _run_test(cfg: DictConfig) -> None:
     )
 
 
+def _run_gradcam(cfg: DictConfig) -> None:
+    """Generate Grad-CAM heatmaps for either a single `image_path` or the CUB-200 test split."""
+    from PIL import Image
+
+    device = resolve_device(cfg)
+    model = ModelFactory.create_model(cfg).to(device)
+    model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower()
+    train_cfg = get_section(cfg, "training")
+    data_cfg = get_section(cfg, "data")
+
+    resume_from = train_cfg.get("resume_from")
+    artifact_name = cfg.get("artifact_name")
+    if resume_from:
+        ckpt_dir = train_cfg.get("checkpoint_dir", "outputs/checkpoints")
+        ckpt_path = resolve_checkpoint_path(
+            resume_from, ckpt_dir, default_filename="best_checkpoint.pt"
+        )
+        load_checkpoint(filepath=ckpt_path, model=model, device=device)
+        print(f"[Grad-CAM] Loaded checkpoint: {ckpt_path}")
+    elif artifact_name:
+        artifact_ref = resolve_artifact_ref(cfg, artifact_name=artifact_name)
+        load_model_from_wandb(model=model, artifact_ref=artifact_ref, device=device)
+        print(f"[Grad-CAM] Loaded W&B artifact: {artifact_ref}")
+    else:
+        print(
+            "[Grad-CAM] Warning: neither `training.resume_from` nor `artifact_name` was set; "
+            "using current/initialized model weights."
+        )
+
+    class_names = load_cub_class_names(data_cfg.get("data_dir", "data"))
+    image_path = cfg.get("image_path")
+    output_path = cfg.get("output_path")
+
+    if image_path:
+        image_size = int(data_cfg.get("image_size", 224))
+        _, val_transform = get_cub200_transforms(image_size=image_size)
+        img = Image.open(Path(str(image_path)).expanduser().resolve()).convert("RGB")
+        tensor = val_transform(img).unsqueeze(0).to(device)
+
+        with GradCAM(model) as gradcam:
+            cams, pred_classes, pred_probs = gradcam.generate(tensor)
+
+        pred_idx = int(pred_classes[0])
+        pred_prob = float(pred_probs[0])
+        pred_name = class_names[pred_idx] if 0 <= pred_idx < len(class_names) else f"Class {pred_idx}"
+        out_file = Path(str(output_path)) if output_path else Path("outputs/gradcam") / f"{model_name}_single.png"
+        saved = save_gradcam_single(
+            tensor[0],
+            cams[0],
+            out_file,
+            title=f"Pred: {pred_name} ({pred_prob * 100:.1f}%)",
+        )
+        print(f"[Grad-CAM] Predicted '{pred_name}' ({pred_prob * 100:.1f}%) -> saved to {saved}")
+        return
+
+    test_loader = create_test_dataloader(cfg)
+    out_dir = Path(str(output_path)) if output_path else Path("outputs/gradcam") / model_name
+    result = generate_gradcam_report(
+        model=model,
+        dataloader=test_loader,
+        device=device,
+        output_dir=out_dir,
+        class_names=class_names,
+    )
+    print(
+        f"[Grad-CAM] Saved report to {out_dir} "
+        f"(correct={result['correct_count']}, wrong={result['wrong_count']}, "
+        f"summary={result['summary_path']})"
+    )
+
+
 def _build_colorization_skeleton(cfg: DictConfig, device: torch.device):
     """Build a ColorizationModel without downloading classification encoder weights."""
     cfg_dict: Dict[str, Any] = (
@@ -720,6 +803,8 @@ _TASK_HANDLERS: Dict[str, Dict[str, Callable[[DictConfig], None]]] = {
         "eval": _run_validate,
         "test": _run_test,
         "evaluate": _run_test,
+        "gradcam": _run_gradcam,
+        "explain": _run_gradcam,
     },
     "colorization": {
         "train": _run_colorization_train,
