@@ -261,7 +261,7 @@ def get_cub200_transforms(
         [
             transforms.RandomResizedCrop(
                 (image_size, image_size),
-                scale=(0.6, 1.0),
+                scale=(0.75, 1.0),
                 ratio=(0.8, 1.25),
             ),
             transforms.RandomHorizontalFlip(p=0.5),
@@ -269,8 +269,8 @@ def get_cub200_transforms(
             transforms.ColorJitter(
                 brightness=0.2,
                 contrast=0.2,
-                saturation=0.2,
-                hue=0.05,
+                saturation=0.1,
+                hue=0.0,
             ),
             transforms.ToTensor(),
             transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),

@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, Union
 
@@ -5,6 +6,7 @@ from omegaconf import DictConfig
 import torch
 from torch import nn
 from torch.optim import Optimizer
+from torch.optim.lr_scheduler import LambdaLR, LRScheduler
 from torch.utils.data import DataLoader
 
 from src.config_utils import (
@@ -91,6 +93,44 @@ def validate(
     return avg_loss, accuracy
 
 
+def _build_scheduler(
+    opt: Optimizer,
+    train_cfg: Union[Dict[str, Any], DictConfig],
+    cfg: Union[Dict[str, Any], DictConfig],
+    epochs: int,
+) -> Optional[LRScheduler]:
+    """Build optional LR scheduler (`none` or `cosine` with optional linear warmup)."""
+    sched_name = str(train_cfg.get("scheduler", cfg.get("scheduler", "none")) or "none").strip().lower()
+    if sched_name in ("none", "null", "constant", ""):
+        return None
+    if sched_name != "cosine":
+        raise ValueError(
+            f"Unsupported training.scheduler '{sched_name}'. Expected 'none' or 'cosine'."
+        )
+
+    warmup_epochs = max(0, int(train_cfg.get("warmup_epochs", cfg.get("warmup_epochs", 0))))
+    min_lr = float(train_cfg.get("min_lr", cfg.get("min_lr", 1e-6)))
+    warmup_epochs = min(warmup_epochs, max(epochs - 1, 0))
+    decay_epochs = max(epochs - warmup_epochs, 1)
+
+    def _make_lr_lambda(base_lr: float):
+        min_ratio = min(min_lr / max(base_lr, 1e-12), 1.0)
+        start_ratio = max(1e-2, min_ratio)
+
+        def lr_lambda(step: int) -> float:
+            if warmup_epochs > 0 and step < warmup_epochs:
+                frac = step / float(warmup_epochs)
+                return start_ratio + (1.0 - start_ratio) * frac
+            progress = min(max(step - warmup_epochs, 0) / float(decay_epochs), 1.0)
+            cosine_factor = 0.5 * (1.0 + math.cos(math.pi * progress))
+            return min_ratio + (1.0 - min_ratio) * cosine_factor
+
+        return lr_lambda
+
+    lambdas = [_make_lr_lambda(float(group["lr"])) for group in opt.param_groups]
+    return LambdaLR(opt, lr_lambda=lambdas)
+
+
 def _build_early_stopping(
     train_cfg: Union[Dict[str, Any], DictConfig],
     cfg: Union[Dict[str, Any], DictConfig],
@@ -167,8 +207,18 @@ def train(
     epochs = int(train_cfg.get("epochs", cfg.get("epochs", 10)))
     resolved_device = resolve_device(cfg, device=device)
 
+    label_smoothing = float(train_cfg.get("label_smoothing", cfg.get("label_smoothing", 0.0)))
+    if not (0.0 <= label_smoothing < 1.0):
+        raise ValueError(f"label_smoothing must be in [0.0, 1.0), got {label_smoothing!r}")
+
     if criterion is None:
-        criterion = nn.CrossEntropyLoss()
+        train_criterion = nn.CrossEntropyLoss(label_smoothing=label_smoothing)
+        val_criterion = nn.CrossEntropyLoss()
+    else:
+        train_criterion = criterion
+        val_criterion = criterion
+
+    scheduler = _build_scheduler(opt, train_cfg, cfg, epochs)
 
     model.to(resolved_device)
 
@@ -195,16 +245,20 @@ def train(
             device=resolved_device,
             history=history,
         )
+        if scheduler is not None:
+            for _ in range(max(start_epoch - 1, 0)):
+                scheduler.step()
 
     metrics: Dict[str, Any] = {}
     watch_model(model, log="gradients", log_freq=100)
     log_model_summary(model)
 
     for epoch in range(start_epoch, epochs + 1):
+        current_lr = float(opt.param_groups[0]["lr"])
         train_loss, train_acc = train_one_epoch(
             model=model,
             train_loader=train_loader,
-            criterion=criterion,
+            criterion=train_criterion,
             optimizer=opt,
             device=resolved_device,
         )
@@ -215,6 +269,7 @@ def train(
             "epoch": epoch,
             "train/loss": train_loss,
             "train/acc": train_acc,
+            "train/lr": current_lr,
         }
 
         is_best = False
@@ -222,7 +277,7 @@ def train(
             val_loss, val_acc = validate(
                 model=model,
                 val_loader=val_loader,
-                criterion=criterion,
+                criterion=val_criterion,
                 device=resolved_device,
             )
             history["val_loss"].append(val_loss)
@@ -268,6 +323,9 @@ def train(
                 )
 
         log_metrics(metrics, step=epoch)
+
+        if scheduler is not None:
+            scheduler.step()
 
         if early_stopping is not None and early_stopping.early_stop:
             print(

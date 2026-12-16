@@ -27,6 +27,10 @@ def _build_custom_cnn(
         kwargs["base_channels"] = int(model_cfg["base_channels"])
     if model_cfg.get("num_classes") is not None:
         kwargs["num_classes"] = int(model_cfg["num_classes"])
+    if model_cfg.get("group_dropout") is not None:
+        kwargs["group_dropout"] = float(model_cfg["group_dropout"])
+    if model_cfg.get("head_dropout") is not None:
+        kwargs["head_dropout"] = float(model_cfg["head_dropout"])
     return FeatherNext(**kwargs)
 
 

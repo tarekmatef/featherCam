@@ -107,7 +107,34 @@ We trained all four advancing configurations for 40 epochs in W\&B (\texttt{stag
 As shown in \Cref{tab:stage2_arch,fig:stage2_sweeps}, both 5-stage models strictly outperform the 4-stage models. Notably, \texttt{b2x3x4x6x3-c32} and \texttt{b2x3x4x3-c32} reach nearly identical training loss ($\approx 1.1\text{--}1.2$), yet the 5-stage model achieves a lower validation loss floor ($\approx 4.00$ vs.\ $\approx 4.25$) and higher validation accuracy ($\approx 20.8\%$ vs.\ $\approx 18.5\%$), confirming an inductive-bias benefit from its larger $14\times 14$ receptive field. Because all four models enter the overfitting regime around epochs 30--35, we lock in \textbf{\texttt{b2x3x4x6x3-c32-w2}} (11.75M params) for its superior validation ceiling and proceed to Stage~3 optimizer and regularization tuning.
 
 \subsubsection{Stage 3: Optimizer \& Regularization Tuning (Grid vs.\ Random Search)}
-\todo{Insert Stage 3 Grid Search vs.\ Random Search comparison on \texttt{b2x3x4x6x3-c32-w2} (\texttt{lr} and \texttt{weight\_decay}): best validation score reached, number of trials, wall-clock time, and W\&B sweep plots (required by Section 5.8).}
+Holding the selected \texttt{b2x3x4x6x3-c32-w2} architecture fixed, we compared \textbf{Grid Search} and \textbf{Random Search} in W\&B (\texttt{stage3-optim-b2x3x4x6x3-c32-w2}) under an equal budget of 6 trials each (35 epochs per trial, AdamW, early stopping $\texttt{patience}=8$):
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Grid Search (6 trials, 133.8 min)}: $\texttt{lr} \in \{3\times 10^{-4}, 10^{-3}, 2\times 10^{-3}\} \times \texttt{weight\_decay} \in \{0.01, 0.05\}$.
+    \item \textbf{Random Search (6 trials, 131.2 min)}: $\texttt{lr} \sim \text{LogUniform}(10^{-4}, 3\times 10^{-3})$ and $\texttt{weight\_decay} \sim \text{LogUniform}(10^{-3}, 10^{-1})$.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Stage 3 hyperparameter tuning comparison: Grid Search vs.\ Random Search on \texttt{FeatherNext} (\texttt{b2x3x4x6x3-c32-w2}, 35 epochs).}
+\label{tab:stage3_grid_vs_random}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Tuning Method} & \textbf{Trials} & \textbf{Total Time} & \textbf{Best Val Loss $\downarrow$} & \textbf{Best Val Acc $\uparrow$} \\
+\midrule
+\textbf{Grid Search}   & 6 & 133.8 min & \textbf{3.8960} & \textbf{22.19\%} \\
+Random Search & 6 & 131.2 min & 3.9685 & 21.52\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{stage3_grid_vs_random.png}
+    \caption{Stage 3 optimizer sweep on \texttt{b2x3x4x6x3-c32-w2}: (left/center) validation loss and accuracy curves for the top-3 Grid and top-3 Random trials; (right) 2D $(\texttt{lr}, \texttt{weight\_decay})$ search coverage colored by best validation accuracy.}
+    \label{fig:stage3_optim}
+\end{figure}
+
+As summarized in \Cref{tab:stage3_grid_vs_random,fig:stage3_optim}, \textbf{Grid Search outperformed Random Search} in both validation loss ($3.8960$ vs.\ $3.9685$) and peak validation accuracy ($22.19\%$ vs.\ $21.52\%$) in nearly identical wall-clock time ($\approx 2.2\text{ h}$ each). Because Stages~1--2 had already narrowed the search to a low-dimensional 2D space with well-informed bounds, Grid Search guaranteed uniform coverage of the $[3\times 10^{-4}, 10^{-3}]$ sweet spot, whereas 6 random samples clustered near the boundaries and landed inside $[3\times 10^{-4}, 10^{-3}]$ only once ($4.34\times 10^{-4}$). Across all trials, $\texttt{lr}=3\times 10^{-4}$ achieved the highest validation accuracy ($22.19\%$ at both $\texttt{wd}=0.01$ and $\texttt{wd}=0.05$), while $\texttt{lr}\ge 2\times 10^{-3}$ consistently degraded ($16.51\text{--}18.18\%$). Notably, every top run drifted from $\text{best val loss}\approx 3.90\text{--}3.94$ up to $4.06\text{--}4.32$ by epoch 35 under constant LR, motivating Stage~4 regularization (group dropout, cosine LR decay, and label smoothing).
 
 \subsection{Transfer Learning Experiments}
 \todo{Document \texttt{ConvNeXt-Base} fine-tuning settings, differential learning rate experiments (including the \texttt{backbone\_lr=1e-5} diagnostic in \texttt{figures/backbone\_lr\_1e-5\_bad\_tuning.png} if applicable), and W\&B training/validation curves.}

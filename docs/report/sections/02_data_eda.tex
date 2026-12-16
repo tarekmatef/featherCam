@@ -1,35 +1,89 @@
 \section{Dataset, Exploratory Data Analysis, and Preprocessing}
 \label{sec:data}
 
+We conduct a five-stage exploratory data analysis (reproduced in \texttt{notebooks/cub200\_eda.ipynb}) over all 11,788 images and 116,568 captions of CUB-200-2011~\cite{wah2011cub,reed2016learning}. Each stage follows an \textbf{Observe $\rightarrow$ Deduce $\rightarrow$ Action} loop so that every cleaning, preprocessing, and augmentation choice is justified by measured data properties.
+
 \subsection{Dataset Splits and Structure}
-CUB-200-2011 contains 11,788 RGB images across 200 bird species, partitioned into an official training set of 5,994 images ($\approx 30$ images per class) and an official test set of 5,794 images. To prevent test leakage during model development and hyperparameter tuning, we partition the official training set using a deterministic stratified 80/20 split (\texttt{seed=42}), yielding:
+CUB-200-2011 spans 200 bird species with an official training split of 5,994 images and an official test split of 5,794 images. To avoid test leakage during development and hyperparameter tuning, we partition the official training set using a deterministic stratified 80/20 split (\texttt{seed=42}):
 \begin{itemize}[leftmargin=*]
-    \item \textbf{Training split}: 4,795 images ($\approx 24$ per class),
-    \item \textbf{Validation split}: 1,199 images ($\approx 6$ per class),
-    \item \textbf{Test split}: 5,794 images (held out exclusively for final evaluation).
+    \item \textbf{Training split}: 4,795 images (23--24 per class),
+    \item \textbf{Validation split}: 1,199 images (5--6 per class),
+    \item \textbf{Test split}: 5,794 images (11--30 per class, median 30; held out strictly for final evaluation).
 \end{itemize}
 
-\subsection{Image Exploratory Data Analysis}
-\todo{Insert image EDA plots (sample grid, class distribution bar chart, image resolution/aspect ratio histogram) and summarize findings on class balance, resolution variance, background clutter, and any corrupted/grayscale images.}
-
-\subsection{Caption Exploratory Data Analysis and Cleaning}
-Each image is paired with ten human-written captions stored in a single newline-delimited field. From our caption EDA (\texttt{notebooks/captioning\_eda.ipynb}), we observed:
+\subsection{Stage 1: Data Integrity and Schema Audit}
 \begin{itemize}[leftmargin=*]
-    \item \textbf{Splitting and normalization}: Raw descriptions are split on newline boundaries, lowercased, stripped of extraneous punctuation/whitespace, and filtered for empty lines.
-    \item \textbf{Vocabulary construction}: Filtering tokens with minimum training frequency $\texttt{min\_freq} = 2$ yields a compact vocabulary of \textbf{1,970 tokens} while preserving \textbf{99.77\%} training token coverage and \textbf{99.62\%} validation token coverage, eliminating rare typos and single-occurrence noise.
-    \item \textbf{Sequence length}: The 99th percentile caption length is 32 words; we therefore set $\texttt{max\_len} = 36$ (accommodating \texttt{<bos>} and \texttt{<eos>} special tokens) to avoid truncating informative descriptions while keeping batch padding efficient.
+    \item \textbf{Observe}: Automated PIL verification across all 11,788 files confirmed \textbf{0 corrupted images}, \textbf{11,780 RGB images}, and \textbf{8 single-channel grayscale (\texttt{L}-mode) images}.
+    \item \textbf{Deduce}: Passing raw images to 3-channel convolutional stems would crash on the 8 grayscale files; moreover, in Task~2 (colorization), those 8 images carry zero ground-truth chrominance ($a = b = 0$).
+    \item \textbf{Action}: All dataset loaders (\texttt{src/data/cub200.py}, \texttt{src/data/colorization.py}, \texttt{src/data/captioning.py}) enforce \texttt{.convert("RGB")}, and the 8 native grayscale images are documented as a minor neutral-color source in Task~2.
 \end{itemize}
-\todo{Insert caption length distribution and top-word frequency plots from \texttt{notebooks/captioning\_eda.ipynb}, plus concrete examples of noisy/typo captions cleaned during preprocessing.}
 
-\subsection{Colorization Data Construction}
-Colorization pairs are constructed on the fly in \textbf{CIE Lab} color space (\texttt{src/data/color\_space.py}). Each RGB image is converted to Lab, where the lightness channel $L \in [0, 100]$ is normalized to $[-1, 1]$ and replicated across 3 channels to feed the visual encoder, while the chrominance channels $(a, b)$ are normalized to $[-1, 1]$ as the regression target. Operating in CIE Lab decouples luminance (already known at test time) from chrominance, so the network predicts only the two missing color channels rather than reconstructing grayscale structure.
+\subsection{Stage 2: Split and Leakage Audit}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{eda_stage2_duplicates.png}
+    \caption{Stage 2 leakage audit: manual visual verification of the one exact MD5 train/val duplicate and two 64-bit dHash train/test near-duplicate pairs.}
+    \label{fig:eda_stage2_dups}
+\end{figure}
 
-\subsection{Preprocessing and Data Augmentation}
-Because CUB-200-2011 provides only $\approx 24$ training images per species, regularization through augmentation is critical. For classification (\texttt{src/data/cub200.py}), we apply:
 \begin{itemize}[leftmargin=*]
-    \item \textbf{Training}: \texttt{RandomResizedCrop(224, scale=(0.6, 1.0), ratio=(0.8, 1.25))}, \texttt{RandomHorizontalFlip(p=0.5)}, \texttt{RandomRotation(15$^\circ$)}, \texttt{ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.05)}, ImageNet channel normalization, and \texttt{RandomErasing(p=0.2, scale=(0.02, 0.15))}.
-    \item \textbf{Validation / Test}: \texttt{Resize(256)}, \texttt{CenterCrop(224)}, and ImageNet normalization.
+    \item \textbf{Observe}: Filename intersection across train, validation, and test splits is \textbf{0}. Byte-level MD5 hashing detected \textbf{1 exact duplicate pair} across train and validation (\texttt{Pigeon\_Guillemot\_0081\_40339.jpg} and \texttt{Pigeon\_Guillemot\_0018\_40195.jpg}), and 64-bit perceptual difference hashing (dHash) identified \textbf{2 additional near-duplicate pairs} across the official train and test splits (\texttt{Bronzed\_Cowbird} and \texttt{Prothonotary\_Warbler}), all visually confirmed in \Cref{fig:eda_stage2_dups}.
+    \item \textbf{Deduce}: Cross-split duplication affects $<0.05\%$ of images and originates from the upstream CUB-200-2011 release.
+    \item \textbf{Action}: We retain the official CUB-200 test split unmodified to ensure fair apples-to-apples benchmarking against published literature, while transparently reporting these three pairs.
 \end{itemize}
-The conservative hue jitter ($0.05$) and moderate crop scale ($[0.6, 1.0]$) are chosen specifically for fine-grained bird recognition: aggressive hue shifts would corrupt species-defining plumage colors, and overly tight crops risk cutting off discriminative body parts (head/beak). \texttt{RandomErasing} encourages reliance on multiple body parts rather than a single patch. For colorization, geometric augmentations (crop/flip) are applied identically to input and target while color jitter is omitted so ground-truth plumage colors remain faithful.
 
-\todo{Insert a figure showing original vs.\ augmented classification samples and grayscale--color Lab pairs.}
+\subsection{Stage 3: Image, Bounding-Box, and CIE Lab Distributions}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{eda_stage3_distributions.png}
+    \caption{Stage 3 image EDA: (left) near-uniform class distribution across 200 species, (center) aspect ratio distribution (median $1.33$), and (right) bird bounding-box foreground area as a percentage of total image area (median $31.7\%$).}
+    \label{fig:eda_stage3_dist}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{eda_stage3_p10_small_birds.png}
+    \caption{Stage 3 outlier audit: eight training samples from the bottom 10\% ($p_{10} \le 13.9\%$) bird foreground area ratio with ground-truth bounding boxes overlaid, illustrating off-center small birds, foliage clutter, and occasional watermarks.}
+    \label{fig:eda_stage3_p10}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{eda_stage3_lab_chrominance.png}
+    \caption{Stage 3 CIE Lab pixel distributions sampled across 500 training images: lightness $L$, green--red $a$ ($81.9\%$ within $|a|<10$), and blue--yellow $b$ ($45.3\%$ within $|b|<10$).}
+    \label{fig:eda_stage3_lab}
+\end{figure}
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Observe}: (1) Classes are nearly balanced (23--24 train / 5--6 val per species). (2) Image dimensions range from $121\times 120$ to $500\times 500$ (median $500\times 375$), with aspect ratios spanning $0.38\text{--}3.60$ ($90\%$ within $[0.67, 1.54]$). (3) Using \texttt{bounding\_boxes.txt}, the median bird covers only \textbf{31.7\%} of the image (68.3\% background), and in \textbf{23.2\%} of images (2,739 photos) the bird occupies $<20\%$ of the frame (minimum $5.0\%$). Visual inspection of bottom-10\% ($p_{10} \le 13.9\%$) samples (\Cref{fig:eda_stage3_p10}) reveals tiny off-center/corner birds (e.g., Florida Jay at $5.6\%$, California Gull at $10.5\%$), dense foliage occlusion, and occasional photographer watermarks. (4) In CIE Lab space (\Cref{fig:eda_stage3_lab}), \textbf{81.9\%} of pixels satisfy $|a| < 10$ (mean $-2.4$, std $9.1$) and \textbf{45.3\%} satisfy $|b| < 10$ (mean $+7.7$, std $19.0$).
+    \item \textbf{Deduce}: (1) Class reweighting is unnecessary. (2) Dropping $p_{10}$ samples would hurt test generalization because distant birds appear in the official test split too; however, aggressive crops (\texttt{scale=0.6}) risk slicing off corner birds and introducing background-only label noise. (3) Strong chrominance concentration near $0$ causes MSE regression to pull predicted colors toward desaturated gray/brown.
+    \item \textbf{Action}: Tighten training crop scale from $(0.6, 1.0)$ to \textbf{\texttt{scale=(0.75, 1.0)}} (\texttt{ratio=(0.8, 1.25)}), keep full-image training for fair no-bbox benchmarking while auditing $p_{10}$ small birds with \textbf{Grad-CAM} in Task~1, and prioritize \textbf{L1 loss} over MSE for CIE Lab colorization in Task~2.
+\end{itemize}
+
+\subsection{Stage 4: Caption Exploratory Data Analysis and Cleaning}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{eda_stage4_captions.png}
+    \caption{Stage 4 caption EDA across 116,568 descriptions: (left) word-length distribution with median $14$ and 99th percentile $32$, and (right) top 20 most frequent tokens dominated by plumage colors and bird anatomy.}
+    \label{fig:eda_stage4_captions}
+\end{figure}
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Observe}: Images have between 7 and 10 captions (median 10; 116,568 total; 0 empty lines). Caption word lengths have median 14, mean 15.3, $\text{p95}=24$, $\text{p99}=32$, and maximum 66 (with 1-word outliers). Across 5,487 unique lowercase tokens, \textbf{2,451 (44.7\%)} appear only once and contain frequent human typos (e.g., \texttt{2white}, \texttt{multicoloed}, \texttt{wingbras}, \texttt{sceondary}, \texttt{ligth}, \texttt{downwoards}). Top content tokens are plumage colors (\texttt{black}, \texttt{white}, \texttt{brown}, \texttt{yellow}) and anatomical parts (\texttt{beak}, \texttt{belly}, \texttt{wings}).
+    \item \textbf{Deduce}: Retaining single-occurrence tokens bloats the decoder vocabulary with misspellings; padding batches to length 66 wastes compute on $<1\%$ tail outliers; flattening all captions slightly over-weights 10-caption images relative to 7-caption images.
+    \item \textbf{Action}: Split on newlines, lowercase and strip punctuation, filter vocabulary at \texttt{min\_freq=2} (\textbf{1,970 tokens}, preserving \textbf{99.77\%} training and \textbf{99.62\%} validation token coverage), set \texttt{max\_len=36} (32 words plus \texttt{<bos>}/\texttt{<eos>}), and train with \texttt{caption\_sampling="random"} (one caption per image per epoch).
+\end{itemize}
+
+\subsection{Stage 5: Visual Inspection, Augmentation, and Lab Pair Verification}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{eda_stage5_samples_aug_lab.png}
+    \caption{Stage 5 visual audit: validation crops (Col.~1), stochastic classification augmentations preserving plumage hue and bird morphology (Cols.~2--3), and Task~2 CIE Lab grayscale lightness inputs $L$ (Col.~4).}
+    \label{fig:eda_stage5_vis}
+\end{figure}
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Observe}: Visual inspection (\Cref{fig:eda_stage5_vis}) revealed that even mild hue rotation (\texttt{hue=0.05}) noticeably shifted vivid green plumage (e.g., Spotted Catbird) toward brownish-olive, whereas geometric transforms, brightness/contrast jitter, and \texttt{RandomErasing} preserved bird morphology cleanly. Meanwhile, CIE Lab conversion cleanly isolates luminance $L$ (input) from chrominance $(a, b)$ (target).
+    \item \textbf{Deduce}: Because Stage~4 established that plumage color words (\texttt{black}, \texttt{white}, \texttt{brown}, \texttt{yellow}) are the primary species descriptors in CUB-200, hue rotation risks confusing closely related color-separated species (e.g., warblers and orioles).
+    \item \textbf{Action}: Refine \texttt{src/data/cub200.py} to \texttt{RandomResizedCrop(224, scale=(0.75, 1.0), ratio=(0.8, 1.25))} and \texttt{ColorJitter(brightness=0.2, contrast=0.2, saturation=0.1, hue=0.0)} alongside horizontal flip, $15^\circ$ rotation, and \texttt{RandomErasing(p=0.2)}; omit color jitter entirely in Task~2 so colorization targets remain color-faithful.
+\end{itemize}
