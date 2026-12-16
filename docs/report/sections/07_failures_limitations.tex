@@ -1,0 +1,20 @@
+\section{Failures, Limitations, and Future Work}
+\label{sec:failures}
+
+In accordance with honest scientific reporting, we document key failure modes and limitations encountered during development:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Over-deep from-scratch networks on a small dataset}: In Stage~1, our 6-stage \texttt{FeatherNext} configuration (\texttt{b3x4x6x8x4x3}, 28 blocks, 2048 final channels) converged substantially slower than 4- and 5-stage variants ($\approx 3.5\%$ vs.\ $\approx 5.7\%$ val accuracy at Epoch~10) while incurring high per-epoch cost. With only $\approx 4{,}795$ training images across 200 classes, extreme depth and channel width suffer from both slower early gradient propagation and severe overparameterization.
+    \item \textbf{From-scratch overfitting regime}: Early 40-epoch runs on \texttt{FeatherNext} (\texttt{b2x3x4x3}, $C=16$) showed training accuracy climbing past $57\%$ ($\text{train loss} \approx 1.5$) while validation loss plateaued near $4.3\text{--}4.4$ ($\approx 18\%$ val accuracy). This confirms that from-scratch performance on CUB-200 is limited primarily by sample scarcity and generalization rather than network capacity.
+    \item \textbf{Early validation loss spikes under constant learning rate}: Under constant AdamW $\texttt{lr}=10^{-3}$ without warmup, isolated validation loss spikes appeared even while epoch-averaged training loss decreased smoothly—a characteristic symptom of BatchNorm train/eval statistics lag and edge-of-stability steps.
+    \item \textbf{Transfer learning differential LR sensitivity}: \todo{Document the \texttt{backbone\_lr=1e-5} diagnostic finding shown in \texttt{figures/backbone\_lr\_1e-5\_bad\_tuning.png} (what went wrong and how it was resolved).}
+    \item \textbf{Colorization and captioning limitations}: \todo{Document failure modes observed in Tasks 2 and 3—e.g., color ambiguity on uncommon plumage (regression-to-the-mean desaturation), repetitive or generic phrasing from greedy LSTM decoding without spatial attention.}
+\end{enumerate}
+
+\subsection{Future Work}
+Given additional compute and time, the highest-leverage next steps would be:
+\begin{itemize}[leftmargin=*]
+    \item Adding \textbf{linear LR warmup + cosine annealing}, \textbf{label smoothing}, \textbf{MixUp/CutMix}, and \textbf{stochastic depth (DropPath)} to narrow the from-scratch generalization gap on \texttt{FeatherNext}.
+    \item Incorporating a \textbf{perceptual or adversarial (GAN) loss} alongside L1 for colorization to sharpen vivid plumage colors.
+    \item Upgrading the captioning decoder with \textbf{spatial attention over convolutional feature grids} (or a lightweight Transformer decoder) and \textbf{beam search} decoding.
+\end{itemize}

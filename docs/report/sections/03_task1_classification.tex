@@ -1,0 +1,145 @@
+\section{Task 1: Image Classification and Visual Encoder}
+\label{sec:task1}
+
+\subsection{Model Architectures}
+
+\subsubsection{From-Scratch Custom CNN: \texttt{FeatherNext}}
+To build a strong from-scratch encoder without excessive parameter bloat, we designed \texttt{FeatherNext} (\texttt{src/models/customcnn.py}), a modular residual architecture based on the \textbf{ResNeXt} split--transform--merge paradigm~\cite{xie2017resnext}, which extends the residual bottleneck formulation introduced by Microsoft Research's \textbf{ResNet}~\cite{he2016resnet}.
+
+\paragraph{ResNeXt Residual Block (\texttt{ResNeXtStageBlock}).}
+Rather than increasing capacity solely through depth or single-branch width, ResNeXt introduces \emph{cardinality} ($C$)---the number of parallel, topologically identical transformation paths aggregated inside each residual block~\cite{xie2017resnext}:
+\begin{equation}
+    \mathbf{y} = \mathcal{S}(\mathbf{x}) + \sum_{i=1}^{C} \mathcal{T}_i(\mathbf{x}),
+\end{equation}
+where $\mathcal{S}(\mathbf{x})$ is an identity mapping (or a $1\times 1$ projection with BatchNorm when spatial stride or channel dimensionality changes) and each $\mathcal{T}_i$ is a bottleneck transformation. As shown in~\cite{xie2017resnext}, this $C$-branch summation is mathematically equivalent to a single bottleneck whose middle $3\times 3$ convolution uses $C$ groups:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Channel projection}: $1\times 1$ convolution mapping $C_{\text{in}} \to C_{\text{mid}}$ where $C_{\text{mid}} = C \cdot d$ ($C$ = cardinality, $d$ = channels per group), followed by BatchNorm and GELU.
+    \item \textbf{Grouped spatial transform}: $3\times 3$ grouped convolution with $\texttt{groups}=C$ (applying spatial downsampling $\texttt{stride}=2$ on the first block of each stage after Stage~0), followed by BatchNorm and GELU.
+    \item \textbf{Channel expansion \& residual merge}: $1\times 1$ convolution mapping $C_{\text{mid}} \to C_{\text{out}}$, BatchNorm, element-wise addition with $\mathcal{S}(\mathbf{x})$, and a final GELU activation.
+\end{enumerate}
+
+\paragraph{Macro-Architecture.}
+\texttt{FeatherNext} uses a $3\times 3$, $\texttt{stride}=1$ convolutional stem (\texttt{base\_channels}=64) to preserve full $224\times 224$ spatial resolution for fine feather textures in Stage~0. Each subsequent stage $s \in \{1, 2, \dots\}$ downsamples spatially by $2\times$ while doubling both output channels ($64 \cdot 2^s$) and per-group width ($w \cdot 2^s$). Global average pooling (\texttt{AdaptiveAvgPool2d(1, 1)}) followed by a 200-way linear classifier produces the class logits.
+
+\paragraph{Selected Architecture.}
+Following our two-stage architecture sweep (\Cref{sec:task1_tuning}), we select the 5-stage \texttt{FeatherNext} configuration with $\texttt{num\_blocks}=[2, 3, 4, 6, 3]$ (18 residual blocks), $\texttt{cardinality}=32$, $\texttt{base\_width}=2$, and $\texttt{base\_channels}=64$ (\textbf{11.75M parameters}, producing a $14\times 14 \times 1024$ final feature map before global average pooling). \todo{Optionally add a schematic architecture diagram of \texttt{FeatherNext}.}
+
+\subsubsection{Transfer Learning: Pretrained \texttt{ConvNeXt-Base}}
+For transfer learning, we instantiate \texttt{convnext\_base.fb\_in22k\_ft\_in1k\_384}~\cite{liu2022convnext} via \texttt{timm}~\cite{wightman2019timm} (pretrained on ImageNet-22k and fine-tuned on ImageNet-1k) with a 200-class classification head. We use AdamW~\cite{loshchilov2019adamw} with differential learning rates: a larger learning rate for the newly initialized classification head (\texttt{lr}) and a smaller learning rate for the pretrained backbone (\texttt{backbone\_lr}).
+
+\subsection{Architecture Sweeps and Hyperparameter Tuning}
+\label{sec:task1_tuning}
+
+\subsubsection{Stage 1: Architecture Grid Sweep (Depth vs.\ Cardinality)}
+We conducted a systematic 20-run grid sweep in W\&B (\texttt{stage1-arch-grid-lr1e-3}) fixing AdamW ($\texttt{lr}=10^{-3}$, $\texttt{weight\_decay}=10^{-2}$, $\texttt{batch\_size}=32$, $\texttt{base\_width}=2$) for 10 epochs across five stage layouts---6-stage (\texttt{b3x4x6x8x4x3}, \texttt{b2x3x4x6x4x3}), 5-stage (\texttt{b2x3x4x6x3}), and 4-stage (\texttt{b2x3x4x3}, \texttt{b2x2x2x2})---and four cardinalities ($C \in \{4, 8, 16, 32\}$).
+
+\begin{table}[H]
+\centering
+\caption{Stage 1 architecture grid summary at Epoch 10 ($\texttt{lr}=10^{-3}$, $w=2$).}
+\label{tab:stage1_arch}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Depth / Layout} & \textbf{Final Map / Ch.} & \textbf{Best $C$} & \textbf{Peak Val Acc} & \textbf{Best Val Loss} \\
+\midrule
+6-stage (\texttt{b3x4x6x8x4x3}) & $7\times 7$ / 2048 & $8$ / $16$ & $\approx 3.5\%$ & $\approx 4.80$ \\
+5-stage (\texttt{b2x3x4x6x3})   & $14\times 14$ / 1024 & $32 > 16$ & $\approx 5.7\%$ & $\approx 4.65$ \\
+4-stage (\texttt{b2x3x4x3})     & $28\times 28$ / 512 & $16$ & $\approx 5.2\%$ & $\approx 4.75$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[b]{0.49\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{6stage_b3x4x6x8x4x3_cardinality.jpg}
+        \caption{6-stage (\texttt{b3x4x6x8x4x3})}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.49\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{5stage_b2x3x4x6x3_cardinality.jpg}
+        \caption{5-stage (\texttt{b2x3x4x6x3})}
+    \end{subfigure}
+    \\[0.6em]
+    \begin{subfigure}[b]{0.62\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{4stage_b2x3x4x3_cardinality.jpg}
+        \caption{4-stage (\texttt{b2x3x4x3})}
+    \end{subfigure}
+    \caption{Stage 1 W\&B training and validation curves comparing cardinality $C \in \{4, 8, 16, 32\}$ across 6-, 5-, and 4-stage \texttt{FeatherNext} layouts ($\texttt{lr}=10^{-3}$, $w=2$, 10 epochs).}
+    \label{fig:stage1_sweeps}
+\end{figure}
+
+Key Stage 1 takeaways:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Pruning low cardinalities}: $C \in \{4, 8\}$ consistently trailed $C \in \{16, 32\}$ across both 4-stage and 5-stage layouts, with validation loss flattening near $4.95\text{--}5.0$.
+    \item \textbf{Pruning 6-stage layouts}: Because each stage doubles channels and per-group width, Stage~5 (2048 channels) quadruples per-block parameter count relative to Stage~4, yielding poor compute-to-signal efficiency and slow convergence on $\approx 4{,}800$ training images.
+    \item \textbf{Advancing to Stage 2}: We pruned both 6-stage layouts, the shallow 4-stage (\texttt{b2x2x2x2}), and $C \in \{4, 8\}$, advancing a focused $2\times 2$ comparison of \texttt{b2x3x4x3} vs.\ \texttt{b2x3x4x6x3} over $C \in \{16, 32\}$ for 40 epochs with constant $\texttt{lr}=10^{-3}$ and early stopping disabled to obtain a clean, unconfounded comparison.
+\end{itemize}
+
+\subsubsection{Stage 2: 40-Epoch Architecture Comparison}
+We trained all four advancing configurations for 40 epochs in W\&B (\texttt{stage2-arch-depth-vs-card-lr1e-3}) under constant AdamW ($\texttt{lr}=10^{-3}$, $\texttt{weight\_decay}=10^{-2}$, early stopping disabled) so every candidate ran to the same horizon without confounding scheduler hyperparameters.
+
+\begin{table}[H]
+\centering
+\caption{Stage 2 40-epoch head-to-head comparison of 4-stage vs.\ 5-stage \texttt{FeatherNext} across $C \in \{16, 32\}$ ($\texttt{lr}=10^{-3}$, $w=2$).}
+\label{tab:stage2_arch}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Configuration} & \textbf{Params} & \textbf{Best Val Loss $\downarrow$} & \textbf{Peak Val Acc $\uparrow$} & \textbf{Train Acc @ 40} \\
+\midrule
+\textbf{\texttt{b2x3x4x6x3-c32-w2}} & \textbf{11.75M} & \textbf{$\approx 4.00$} & \textbf{$\approx 20.8\%$} & $\approx 65\%$ \\
+\texttt{b2x3x4x6x3-c16-w2} & 6.34M & $\approx 4.10$ & $\approx 19.5\%$ & $\approx 59\%$ \\
+\texttt{b2x3x4x3-c32-w2}   & 2.65M & $\approx 4.25$ & $\approx 18.5\%$ & $\approx 63\%$ \\
+\texttt{b2x3x4x3-c16-w2}   & 1.47M & $\approx 4.30$ & $\approx 17.5\%$ & $\approx 57\%$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{stage2_40ep_comparison.png}
+    \caption{Stage 2 W\&B curves over 40 epochs comparing 4-stage (\texttt{b2x3x4x3}) and 5-stage (\texttt{b2x3x4x6x3}) \texttt{FeatherNext} models at $C \in \{16, 32\}$. Both 5-stage models achieve lower validation loss and higher validation accuracy than the 4-stage models.}
+    \label{fig:stage2_sweeps}
+\end{figure}
+
+As shown in \Cref{tab:stage2_arch,fig:stage2_sweeps}, both 5-stage models strictly outperform the 4-stage models. Notably, \texttt{b2x3x4x6x3-c32} and \texttt{b2x3x4x3-c32} reach nearly identical training loss ($\approx 1.1\text{--}1.2$), yet the 5-stage model achieves a lower validation loss floor ($\approx 4.00$ vs.\ $\approx 4.25$) and higher validation accuracy ($\approx 20.8\%$ vs.\ $\approx 18.5\%$), confirming an inductive-bias benefit from its larger $14\times 14$ receptive field. Because all four models enter the overfitting regime around epochs 30--35, we lock in \textbf{\texttt{b2x3x4x6x3-c32-w2}} (11.75M params) for its superior validation ceiling and proceed to Stage~3 optimizer and regularization tuning.
+
+\subsubsection{Stage 3: Optimizer \& Regularization Tuning (Grid vs.\ Random Search)}
+\todo{Insert Stage 3 Grid Search vs.\ Random Search comparison on \texttt{b2x3x4x6x3-c32-w2} (\texttt{lr} and \texttt{weight\_decay}): best validation score reached, number of trials, wall-clock time, and W\&B sweep plots (required by Section 5.8).}
+
+\subsection{Transfer Learning Experiments}
+\todo{Document \texttt{ConvNeXt-Base} fine-tuning settings, differential learning rate experiments (including the \texttt{backbone\_lr=1e-5} diagnostic in \texttt{figures/backbone\_lr\_1e-5\_bad\_tuning.png} if applicable), and W\&B training/validation curves.}
+
+\subsection{Evaluation Metrics and Results}
+We evaluate classification models using four complementary metrics:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Top-1 Accuracy}: Fraction of test images whose highest-scoring predicted species matches the ground truth; summarizes overall performance on balanced classes.
+    \item \textbf{Macro Precision, Recall, and F1-Score}: Unweighted averages across all 200 species, ensuring rare or visually difficult species are weighted equally to easy classes.
+    \item \textbf{Confusion Matrix}: Identifies systematic inter-species confusions (e.g., visually similar warblers, sparrows, or gulls).
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Classification test-set comparison: from-scratch \texttt{FeatherNext} vs.\ transfer-learned \texttt{ConvNeXt-Base}.}
+\label{tab:task1_results}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Model} & \textbf{Params} & \textbf{Top-1 Acc} & \textbf{Macro Prec.} & \textbf{Macro Rec.} & \textbf{Macro F1} \\
+\midrule
+\texttt{FeatherNext} (\texttt{b2x3x4x6x3-c32-w2}, scratch) & 11.75M & \todo{\%} & \todo{\%} & \todo{\%} & \todo{\%} \\
+\texttt{ConvNeXt-Base} (transfer learning) & 88.6M & \todo{\%} & \todo{\%} & \todo{\%} & \todo{\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\todo{Interpret the quantitative scores and highlight the most confused species pairs from the confusion matrix.}
+
+\subsection{Explainability: Grad-CAM Analysis}
+To verify whether our encoders attend to discriminative bird morphology rather than background shortcuts (branches, water, sky), we apply Gradient-weighted Class Activation Mapping (Grad-CAM)~\cite{selvaraju2017gradcam} to the final convolutional feature maps.
+
+\todo{Insert Grad-CAM overlay grids showing both \textbf{correctly classified} and \textbf{misclassified} test images for both \texttt{FeatherNext} and \texttt{ConvNeXt-Base}, with a brief analysis of where attention focuses in each case.}
+
+\subsection{Final Visual Encoder Selection}
+\todo{State the final selected \texttt{FeatherNext} configuration (once Stage 2 finishes) and justify the final visual encoder carried into Tasks 2 and 3 (\texttt{ConvNeXt-Base} fine-tuned on CUB-200) based on accuracy, feature quality, and downstream transferability.}

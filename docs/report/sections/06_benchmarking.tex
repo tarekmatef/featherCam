@@ -1,0 +1,28 @@
+\section{Benchmarking Against Published and Open-Source Results}
+\label{sec:benchmarking}
+
+To contextualize our models' performance, we benchmark all three tasks against published baselines and open-source results evaluated on the official CUB-200-2011 test split (5,794 images) using the same metrics.
+
+\begin{table}[H]
+\centering
+\caption{Benchmark comparison on CUB-200-2011 across all three tasks.}
+\label{tab:benchmarking}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+\textbf{Task} & \textbf{Model / Reference} & \textbf{Metric(s)} & \textbf{Published / Ref.} & \textbf{Ours} \\
+\midrule
+\multirow{2}{*}{Classification}
+    & From-scratch ResNet/CNN on CUB-200 & Top-1 Acc & \todo{cite \& fill} & \todo{\%} \\
+    & Pretrained ConvNeXt-Base~\cite{liu2022convnext} & Top-1 Acc & \todo{cite \& fill} & \todo{\%} \\
+\midrule
+Colorization
+    & Open-source / published Lab U-Net baseline & PSNR / MAE & \todo{cite \& fill} & \todo{val} \\
+\midrule
+Captioning
+    & Show \& Tell / CUB-200 LSTM baseline~\cite{vinyals2015show} & BLEU-4 / ROUGE-L & \todo{cite \& fill} & \todo{val} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Analysis of Differences}
+\todo{Explain the fair comparison setup (same official test split, resolution $224\times 224$ vs.\ $384\times 384$ or $448\times 448$ often used in fine-grained CUB-200 literature, absence of bounding-box/part annotations, T4 GPU compute budget) and discuss where any performance gaps originate.}

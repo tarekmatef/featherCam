@@ -1,0 +1,37 @@
+\section{Task 3: Image-to-Text Generation (Captioning)}
+\label{sec:task3}
+
+\subsection{Architecture: Frozen Visual Encoder + Autoregressive LSTM Decoder}
+Following the encoder--decoder neural captioning paradigm~\cite{vinyals2015show}, \texttt{src/models/captioner.py} freezes our fine-tuned visual encoder (\texttt{ConvNeXt-Base}) to extract a pooled global visual feature vector $\mathbf{v} \in \mathbb{R}^{D}$ and maps it into an autoregressive \texttt{LSTMCaptionDecoder}:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Visual conditioning}: $\mathbf{v}$ passes through \texttt{LayerNorm}, $\tanh$, and \texttt{Dropout(0.3)}, then two separate linear projections initialize the LSTM hidden state $\mathbf{h}_0$ and cell state $\mathbf{c}_0$ ($\texttt{hidden\_dim}=512$, $\texttt{num\_layers}=1$).
+    \item \textbf{Token embedding \& sequence modeling}: Input tokens are embedded into $\mathbb{R}^{256}$ (\texttt{embed\_dim}=256, \texttt{Dropout(0.3)}) and processed by the LSTM.
+    \item \textbf{Vocabulary projection}: Hidden states pass through \texttt{Dropout(0.3)} and a linear output layer over the 1,970-token vocabulary.
+\end{enumerate}
+During training, we use teacher forcing with cross-entropy loss (ignoring padding tokens) and gradient clipping ($\texttt{grad\_clip}=1.0$). At inference time, captions are generated autoregressively via greedy decoding starting from \texttt{<bos>} until \texttt{<eos>} or $\texttt{max\_len}=36$ tokens are produced.
+
+\subsection{Training Settings and Caption Sampling}
+Each image has ten ground-truth captions. We train with AdamW ($\texttt{lr}=10^{-3}$, $\texttt{weight\_decay}=10^{-4}$, $\texttt{batch\_size}=32$, 25 epochs, early stopping $\texttt{patience}=5$) and support two sampling modes: \texttt{random} (sampling one caption per image per epoch to avoid overfitting image features within an epoch) and \texttt{all} (flattening all image--caption pairs).
+
+\subsection{Evaluation Metrics and Results}
+Generated captions are evaluated against all ten human reference captions per test image using:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{BLEU-4}: Modified $n$-gram precision up to 4-grams with a brevity penalty; measures phrasing fluency and exact multi-word overlap with reference descriptions.
+    \item \textbf{ROUGE-L}: Longest Common Subsequence (LCS) F-measure; captures structural similarity and recall of key visual attributes even when word order varies slightly.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Image captioning evaluation on CUB-200-2011.}
+\label{tab:task3_results}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Experiment} & \textbf{Sampling} & \textbf{Val Loss $\downarrow$} & \textbf{BLEU-4 $\uparrow$} & \textbf{ROUGE-L $\uparrow$} \\
+\midrule
+Frozen \texttt{ConvNeXt} + LSTM & \texttt{random} & \todo{val} & \todo{val} & \todo{val} \\
+Ablation (if run) & \todo{\texttt{all} / beam} & \todo{val} & \todo{val} & \todo{val} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\todo{Insert W\&B training/validation loss, BLEU-4, and ROUGE-L curves, plus a qualitative table/figure showing test images alongside their generated captions and reference captions, and state the final selected captioning model.}

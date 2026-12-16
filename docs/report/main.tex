@@ -1,0 +1,69 @@
+\documentclass[11pt,a4paper]{article}
+
+% --- Packages ---
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{listings}
+\usepackage{float}
+\usepackage{enumitem}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=green!50!black,
+    urlcolor=blue!70!black
+}
+
+\graphicspath{{figures/}}
+
+% Helper macro for remaining experimental placeholders
+\newcommand{\todo}[1]{\textcolor{red!80!black}{\textbf{[TODO: #1]}}}
+
+% --- Title Metadata ---
+\title{\textbf{FeatherCam: From Pixels to Language}\\[0.4em]
+\large End-to-End Fine-Grained Bird Classification, Image Colorization, and Image Captioning on CUB-200-2011}
+
+\author{
+    % TODO: Fill in full team roster & student IDs
+    Tarek Atef \and Peter Bassem \and \todo{Add remaining team members} \\
+    \small Faculty of Engineering, Ain Shams University \\
+    \small CSE 485 / CSE 488: Deep Learning --- Instructors: Dr.\ Mahmoud Khalil, Eng.\ Seif Yasser
+}
+\date{December 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We present \textbf{FeatherCam}, an end-to-end multimodal deep learning system trained on the Caltech-UCSD Birds-200-2011 (CUB-200-2011) dataset. The system couples a shared visual encoder across three progressive tasks: (1) 200-class fine-grained bird species classification—comparing a custom ResNeXt-inspired CNN trained from scratch (\texttt{FeatherNext}) against transfer learning with pretrained \texttt{ConvNeXt-Base}; (2) grayscale-to-color image reconstruction in CIE Lab space using a multi-scale U-Net decoder built atop the trained encoder; and (3) autoregressive image-to-text captioning via a frozen visual encoder paired with an LSTM decoder. We document our exploratory data analysis, preprocessing and augmentation decisions, systematic architecture and hyperparameter sweeps tracked in Weights \& Biases, Grad-CAM explainability analysis, quantitative and qualitative evaluations, benchmarking against published CUB-200 results, and an honest post-mortem of failures and limitations.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\input{sections/01_introduction}
+\input{sections/02_data_eda}
+\input{sections/03_task1_classification}
+\input{sections/04_task2_colorization}
+\input{sections/05_task3_captioning}
+\input{sections/06_benchmarking}
+\input{sections/07_failures_limitations}
+\input{sections/08_contributions}
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

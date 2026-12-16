@@ -1,0 +1,35 @@
+\section{Dataset, Exploratory Data Analysis, and Preprocessing}
+\label{sec:data}
+
+\subsection{Dataset Splits and Structure}
+CUB-200-2011 contains 11,788 RGB images across 200 bird species, partitioned into an official training set of 5,994 images ($\approx 30$ images per class) and an official test set of 5,794 images. To prevent test leakage during model development and hyperparameter tuning, we partition the official training set using a deterministic stratified 80/20 split (\texttt{seed=42}), yielding:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Training split}: 4,795 images ($\approx 24$ per class),
+    \item \textbf{Validation split}: 1,199 images ($\approx 6$ per class),
+    \item \textbf{Test split}: 5,794 images (held out exclusively for final evaluation).
+\end{itemize}
+
+\subsection{Image Exploratory Data Analysis}
+\todo{Insert image EDA plots (sample grid, class distribution bar chart, image resolution/aspect ratio histogram) and summarize findings on class balance, resolution variance, background clutter, and any corrupted/grayscale images.}
+
+\subsection{Caption Exploratory Data Analysis and Cleaning}
+Each image is paired with ten human-written captions stored in a single newline-delimited field. From our caption EDA (\texttt{notebooks/captioning\_eda.ipynb}), we observed:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Splitting and normalization}: Raw descriptions are split on newline boundaries, lowercased, stripped of extraneous punctuation/whitespace, and filtered for empty lines.
+    \item \textbf{Vocabulary construction}: Filtering tokens with minimum training frequency $\texttt{min\_freq} = 2$ yields a compact vocabulary of \textbf{1,970 tokens} while preserving \textbf{99.77\%} training token coverage and \textbf{99.62\%} validation token coverage, eliminating rare typos and single-occurrence noise.
+    \item \textbf{Sequence length}: The 99th percentile caption length is 32 words; we therefore set $\texttt{max\_len} = 36$ (accommodating \texttt{<bos>} and \texttt{<eos>} special tokens) to avoid truncating informative descriptions while keeping batch padding efficient.
+\end{itemize}
+\todo{Insert caption length distribution and top-word frequency plots from \texttt{notebooks/captioning\_eda.ipynb}, plus concrete examples of noisy/typo captions cleaned during preprocessing.}
+
+\subsection{Colorization Data Construction}
+Colorization pairs are constructed on the fly in \textbf{CIE Lab} color space (\texttt{src/data/color\_space.py}). Each RGB image is converted to Lab, where the lightness channel $L \in [0, 100]$ is normalized to $[-1, 1]$ and replicated across 3 channels to feed the visual encoder, while the chrominance channels $(a, b)$ are normalized to $[-1, 1]$ as the regression target. Operating in CIE Lab decouples luminance (already known at test time) from chrominance, so the network predicts only the two missing color channels rather than reconstructing grayscale structure.
+
+\subsection{Preprocessing and Data Augmentation}
+Because CUB-200-2011 provides only $\approx 24$ training images per species, regularization through augmentation is critical. For classification (\texttt{src/data/cub200.py}), we apply:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Training}: \texttt{RandomResizedCrop(224, scale=(0.6, 1.0), ratio=(0.8, 1.25))}, \texttt{RandomHorizontalFlip(p=0.5)}, \texttt{RandomRotation(15$^\circ$)}, \texttt{ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.05)}, ImageNet channel normalization, and \texttt{RandomErasing(p=0.2, scale=(0.02, 0.15))}.
+    \item \textbf{Validation / Test}: \texttt{Resize(256)}, \texttt{CenterCrop(224)}, and ImageNet normalization.
+\end{itemize}
+The conservative hue jitter ($0.05$) and moderate crop scale ($[0.6, 1.0]$) are chosen specifically for fine-grained bird recognition: aggressive hue shifts would corrupt species-defining plumage colors, and overly tight crops risk cutting off discriminative body parts (head/beak). \texttt{RandomErasing} encourages reliance on multiple body parts rather than a single patch. For colorization, geometric augmentations (crop/flip) are applied identically to input and target while color jitter is omitted so ground-truth plumage colors remain faithful.
+
+\todo{Insert a figure showing original vs.\ augmented classification samples and grayscale--color Lab pairs.}

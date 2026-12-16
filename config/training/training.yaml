@@ -10,7 +10,7 @@ batch_size: 32
 checkpoint_dir: "outputs/checkpoints"
 resume_from: null        # Path to checkpoint file or true to resume from latest_checkpoint.pt
 early_stopping:
-  enabled: true
+  enabled: false
   monitor: "val_loss"    # Options: "val_loss", "val_acc"
   patience: 5
   min_delta: 0.0

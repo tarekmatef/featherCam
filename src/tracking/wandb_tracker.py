@@ -23,8 +23,8 @@ DEFAULT_SWEEP_CONFIG: Dict[str, Any] = {
     "method": "random",
     "metric": {"name": "val/loss", "goal": "minimize"},
     "parameters": {
-        "lr": {"distribution": "log_uniform_values", "min": 1e-5, "max": 1e-2},
-        "weight_decay": {"distribution": "log_uniform_values", "min": 1e-5, "max": 1e-1},
+        "lr": {"distribution": "log_uniform_values", "min": 1e-4, "max": 3e-3},
+        "weight_decay": {"distribution": "log_uniform_values", "min": 1e-3, "max": 1e-1},
     },
 }
 
@@ -32,8 +32,8 @@ DEFAULT_GRID_SWEEP_CONFIG: Dict[str, Any] = {
     "method": "grid",
     "metric": {"name": "val/loss", "goal": "minimize"},
     "parameters": {
-        "lr": {"values": [1e-4, 1e-3, 3e-3]},
-        "weight_decay": {"values": [1e-4, 1e-2]},
+        "lr": {"values": [3e-4, 1e-3, 2e-3]},
+        "weight_decay": {"values": [1e-2, 5e-2]},
     },
 }
 
