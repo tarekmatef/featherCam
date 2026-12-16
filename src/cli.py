@@ -476,11 +476,18 @@ def _run_validate(cfg: DictConfig) -> None:
 def _run_test(cfg: DictConfig) -> None:
     model = ModelFactory.create_model(cfg)
     test_loader = create_test_dataloader(cfg)
+    model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower()
+    cm_path = (
+        Path(str(cfg.get("output_path")))
+        if cfg.get("output_path")
+        else Path("outputs/eval") / f"{model_name}_confusion_matrix.png"
+    )
     evaluate_on_test(
         model=model,
         test_loader=test_loader,
         cfg=cfg,
         artifact_name=cfg.get("artifact_name"),
+        confusion_matrix_path=cm_path,
     )
 
 
