@@ -178,7 +178,6 @@ def evaluate_captioning(
     criterion: nn.Module,
     device: torch.device,
     max_len: int = 36,
-    beam_size: int = 1,
 ) -> Dict[str, float]:
     """
     Evaluate a captioning model on `(images, padded_tokens, lengths, references)` batches.
@@ -203,7 +202,7 @@ def evaluate_captioning(
         total_loss += float(loss.item()) * max(non_pad, 1)
         total_tokens += max(non_pad, 1)
 
-        gen_ids = model.generate(images, max_len=max_len, beam_size=beam_size).cpu().tolist()
+        gen_ids = model.generate(images, max_len=max_len).cpu().tolist()
         for seq_ids, refs in zip(gen_ids, references):
             all_predictions.append(vocab.decode(seq_ids, skip_special_tokens=True, stop_at_eos=True))
             all_references.append(list(refs))
@@ -336,7 +335,6 @@ def evaluate_captioning_on_test(
         _load_wandb_fn=_load_wandb_fn,
     )
     max_len = int(cap_cfg.get("max_len", 36))
-    beam_size = int(cap_cfg.get("beam_size", 1))
     metrics = evaluate_captioning(
         model=model,
         loader=test_loader,
@@ -344,7 +342,6 @@ def evaluate_captioning_on_test(
         criterion=criterion,
         device=resolved_device,
         max_len=max_len,
-        beam_size=beam_size,
     )
     print(
         f"Captioning Test ({source_label}) -> "
@@ -402,15 +399,10 @@ def predict_caption_image(
 
     image_size = int(data_cfg.get("image_size", 224))
     max_len = int(cap_cfg.get("max_len", 36))
-    beam_size = int(cap_cfg.get("beam_size", 1))
     img_tensor, pil_image = load_image_for_captioning(image_path=image_path, image_size=image_size)
 
     model.eval()
-    gen_ids = (
-        model.generate(img_tensor.unsqueeze(0).to(resolved_device), max_len=max_len, beam_size=beam_size)[0]
-        .cpu()
-        .tolist()
-    )
+    gen_ids = model.generate(img_tensor.unsqueeze(0).to(resolved_device), max_len=max_len)[0].cpu().tolist()
     caption = vocab.decode(gen_ids, skip_special_tokens=True, stop_at_eos=True)
     print(f"Predicted Caption ({image_path}): {caption}")
 

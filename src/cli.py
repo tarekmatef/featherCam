@@ -26,7 +26,11 @@ from src.data.colorization import (
     create_colorization_dataloaders,
     create_colorization_test_dataloader,
 )
-from src.data.cub200 import create_dataloaders, create_test_dataloader
+from src.data.cub200 import (
+    create_dataloaders,
+    create_test_dataloader,
+    get_cub200_transforms,
+)
 from src.evaluation.captioning_metrics import (
     evaluate_captioning,
     evaluate_captioning_on_test,
@@ -47,12 +51,21 @@ from src.tracking.wandb_tracker import (
     build_run_name,
     build_run_tags,
     finish_run,
+    load_model_from_wandb,
+    resolve_artifact_ref,
+    resolve_sweep_project,
     run_sweep,
     start_run,
     sweep_trial,
 )
 from src.training.captioning_trainer import train_captioning
-from src.training.checkpoint import peek_checkpoint_run_id
+from src.training.checkpoint import load_checkpoint, peek_checkpoint_run_id
+from src.visualization.gradcam import (
+    GradCAM,
+    generate_gradcam_report,
+    load_cub_class_names,
+    save_gradcam_single,
+)
 from src.training.colorization_trainer import (
     build_colorization_criterion,
     train_colorization,
@@ -63,8 +76,7 @@ from src.training.trainer import train, validate
 COLORIZATION_ENCODERS: Tuple[str, ...] = ("convnext", "mock")
 COLORIZATION_ENCODER_SOURCES: Tuple[str, ...] = ("wandb", "checkpoint", "pretrained", "none")
 COLORIZATION_LOSSES: Tuple[str, ...] = ("l1", "smooth_l1", "mse")
-CAPTIONING_ENCODERS: Tuple[str, ...] = ("convnext", "custom_cnn", "feathernext", "mock")
-CAPTIONING_DECODERS: Tuple[str, ...] = ("lstm", "transformer")
+CAPTIONING_DECODERS: Tuple[str, ...] = ("lstm",)
 CAPTIONING_SAMPLING: Tuple[str, ...] = ("random", "all")
 
 
@@ -87,7 +99,7 @@ def format_options_help() -> str:
         "",
         "Top-level overrides:",
         f"  task=<val>            {tasks}",
-        "  run_mode=<val>        classification: train | tune | validate | test",
+        "  run_mode=<val>        classification: train | tune | validate | test | gradcam",
         "                        colorization:   train | validate | test | predict",
         "                        captioning:     train | validate | test | predict",
         f"  model_name=<val>      {models}   (classification)",
@@ -97,12 +109,19 @@ def format_options_help() -> str:
         "",
         "Classification overrides (task=classification):",
         f"  training.optimizer=<val>              {optimizers}",
-        "  training.lr=<float>                   Head learning rate (default: 0.001)",
-        "  training.backbone_lr=<float>          Backbone learning rate (default: 1e-5)",
+        "  training.lr=<float>                   LR (full model for custom_cnn, head for convnext; default: 0.001)",
+        "  training.backbone_lr=<float|null>     Backbone LR (null = lr for custom_cnn, 1e-5 for convnext)",
         "  training.epochs=<int>                 Number of epochs (default: 10)",
         "  training.batch_size=<int>             Batch size (default: 32)",
         "  training.resume_from=<bool|path>      null | true | <path/to/ckpt.pt>",
         "  training.early_stopping.monitor=<m>   val_loss | val_acc",
+        "  training.sweep_method=<val>           grid | random | both | bayes (default: both)",
+        "  training.sweep_scope=<val>            arch | optim | all (default: all)",
+        "  training.sweep_count=<int>            Trials per sweep method (default: 10)",
+        "  model.num_blocks=[b1,b2,...]          FeatherNext blocks per stage (depth)",
+        "  model.cardinality=<int>               FeatherNext grouped conv groups (breadth)",
+        "  model.base_width=<int>                FeatherNext channels per group in stage 0",
+        "  model.base_channels=<int>             FeatherNext stem/stage 0 channels (default: 64)",
         "",
         "Colorization overrides (task=colorization):",
         f"  colorization.encoder_name=<val>       {enc_names}",
@@ -119,11 +138,10 @@ def format_options_help() -> str:
         "  colorization.early_stopping.monitor   val_loss | val_psnr | val_mae",
         "",
         "Captioning overrides (task=captioning):",
-        f"  captioning.encoder_name=<val>         {' | '.join(CAPTIONING_ENCODERS)}",
+        f"  captioning.encoder_name=<val>         {enc_names}",
         f"  captioning.encoder_source=<val>       {enc_sources}",
-        "  captioning.encoder_artifact=<ref>     e.g. convnext-weights:latest | custom_cnn-weights:latest",
+        "  captioning.encoder_artifact=<ref>     e.g. convnext-weights:latest",
         f"  captioning.decoder_type=<val>         {' | '.join(CAPTIONING_DECODERS)}",
-        "  captioning.beam_size=<int>            1 (greedy) | 3 / 5 (beam search)",
         f"  captioning.caption_sampling=<val>     {' | '.join(CAPTIONING_SAMPLING)}",
         "  captioning.freeze_encoder=<bool>      true (frozen) | false",
         f"  captioning.optimizer=<val>            {optimizers}",
@@ -134,6 +152,7 @@ def format_options_help() -> str:
         "  captioning.early_stopping.monitor     val_loss | val_bleu4 | val_rouge_l",
         "",
         "Experiment Tracker (tracker.*):",
+        "  tracker.sweep_project=<str>           Isolated W&B project for sweeps (null = <project>-sweeps)",
         "  tracker.run_name=<str>                Custom W&B run name (null = auto)",
         "  tracker.group=<str>                   W&B group (null = cls-<model> / color-<enc>)",
         "  tracker.tags=[t1,t2]                  Extra W&B tags merged with auto tags",
@@ -199,6 +218,14 @@ def review_config(cfg: DictConfig) -> None:
     if task == "classification":
         model_choices = " | ".join(ModelFactory.available_models())
         print(f"  Model          : {model_name}  [{model_choices}]")
+        if str(model_name).strip().lower() == "custom_cnn":
+            model_cfg = get_section(cfg, "model")
+            print(
+                f"  ResNeXt Config : num_blocks={list(model_cfg.get('num_blocks', [2, 3, 4, 6, 4, 3]))}, "
+                f"cardinality={model_cfg.get('cardinality', 8)}, "
+                f"base_width={model_cfg.get('base_width', 4)}, "
+                f"base_channels={model_cfg.get('base_channels', 64)}"
+            )
     elif task == "captioning":
         enc_choices = " | ".join(COLORIZATION_ENCODERS)
         dec_choices = " | ".join(CAPTIONING_DECODERS)
@@ -267,8 +294,21 @@ def review_config(cfg: DictConfig) -> None:
     else:
         print("  Training Hyperparameters:")
         print(f"    Optimizer    : {train_cfg.get('optimizer', 'N/A')}  [{opt_choices}]")
+        effective_lr = float(train_cfg.get("lr", 1e-3))
+        effective_backbone_lr = _resolve_classification_backbone_lr(
+            model_name, train_cfg, effective_lr
+        )
+        backbone_lr_note = (
+            ""
+            if train_cfg.get("backbone_lr") is not None
+            else (
+                "  (auto: pretrained convnext)"
+                if str(model_name).strip().lower() == "convnext"
+                else f"  (auto: matches lr for {model_name})"
+            )
+        )
         print(f"    Head LR      : {train_cfg.get('lr', 'N/A')}")
-        print(f"    Backbone LR  : {train_cfg.get('backbone_lr', 1e-5)}")
+        print(f"    Backbone LR  : {effective_backbone_lr}{backbone_lr_note}")
         print(f"    Weight Decay : {train_cfg.get('weight_decay', 'N/A')}")
         print(f"    Betas        : {train_cfg.get('betas', 'N/A')}")
         print(f"    Eps          : {train_cfg.get('eps', 'N/A')}")
@@ -276,12 +316,21 @@ def review_config(cfg: DictConfig) -> None:
         print(f"    Batch Size   : {train_cfg.get('batch_size', 'N/A')}")
         print(f"    Checkpoint   : {train_cfg.get('checkpoint_dir', 'outputs/checkpoints')}")
         print(f"    Resume From  : {train_cfg.get('resume_from', None)}  [null | true | <path.pt>]")
+        if str(run_mode).strip().lower() == "tune":
+            print(
+                f"    Sweep        : method={train_cfg.get('sweep_method', 'both')} "
+                f"[grid | random | both | bayes], "
+                f"scope={train_cfg.get('sweep_scope', 'all')} [arch | optim | all], "
+                f"count={train_cfg.get('sweep_count', 10)}"
+            )
         _print_early_stopping_summary(train_cfg.get("early_stopping", {}), "val_loss | val_acc")
 
     print("-" * 55)
     print("  Experiment Tracker (W&B):")
     print(f"    Entity       : {tracker_cfg.get('entity', 'N/A')}")
     print(f"    Project      : {tracker_cfg.get('project', 'N/A')}")
+    if str(run_mode).strip().lower() == "tune":
+        print(f"    Sweep Project: {resolve_sweep_project(cfg)}  (isolated from main project)")
     explicit_name = tracker_cfg.get("run_name")
     run_name_display = (
         str(explicit_name)
@@ -323,10 +372,30 @@ def _resolve_resume_run_id(
     return peek_checkpoint_run_id(ckpt_path)
 
 
+def _resolve_classification_backbone_lr(
+    model_name: str,
+    train_cfg: Union[Dict[str, Any], DictConfig],
+    lr: float,
+) -> float:
+    """Resolve backbone LR: honor explicit override, else 1e-5 for pretrained convnext or `lr` from scratch."""
+    explicit = train_cfg.get("backbone_lr") if is_mapping_config(train_cfg) else None
+    if explicit is not None:
+        return float(explicit)
+    if str(model_name).strip().lower() == "convnext":
+        return 1e-5
+    return float(lr)
+
+
 def _run_train(cfg: DictConfig) -> None:
     model = ModelFactory.create_model(cfg)
     train_loader, val_loader = create_dataloaders(cfg)
-    opt = OptimizerFactory.create_optimizer(model=model, cfg=cfg.training)
+    model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower()
+    train_lr = float(cfg.training.get("lr", 1e-3))
+    opt_cfg = {
+        **cfg.training,
+        "backbone_lr": _resolve_classification_backbone_lr(model_name, cfg.training, train_lr),
+    }
+    opt = OptimizerFactory.create_optimizer(model=model, cfg=opt_cfg)
     resumed_run_id = _resolve_resume_run_id(cfg.training, "outputs/checkpoints")
     start_run(
         cfg,
@@ -348,22 +417,43 @@ def _run_train(cfg: DictConfig) -> None:
 
 def _run_tune(cfg: DictConfig) -> None:
     train_loader, val_loader = create_dataloaders(cfg)
+    model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower()
 
     def _sweep_trial() -> None:
         with sweep_trial(cfg) as sweep_cfg:
-            trial_model = ModelFactory.create_model(cfg)
+            trial_model_cfg = dict(get_section(cfg, "model"))
+            for key in ("num_blocks", "cardinality", "base_width", "base_channels"):
+                val = getattr(sweep_cfg, key, None)
+                if val is not None:
+                    trial_model_cfg[key] = list(val) if key == "num_blocks" else val
+
+            trial_cfg = (
+                OmegaConf.to_container(cfg, resolve=True)
+                if isinstance(cfg, DictConfig)
+                else dict(cfg)
+            )
+            trial_cfg["model"] = trial_model_cfg
+
+            trial_model = ModelFactory.create_model(trial_cfg)
+            trial_lr = float(getattr(sweep_cfg, "lr", cfg.training.lr))
             trial_train_cfg = {
                 **cfg.training,
-                "lr": sweep_cfg.lr,
-                "weight_decay": sweep_cfg.weight_decay,
+                "lr": trial_lr,
+                "backbone_lr": _resolve_classification_backbone_lr(
+                    model_name, cfg.training, trial_lr
+                ),
+                "weight_decay": getattr(sweep_cfg, "weight_decay", cfg.training.weight_decay),
+                "checkpoint_dir": None,
+                "log_artifacts": False,
             }
+            trial_cfg["training"] = trial_train_cfg
             opt = OptimizerFactory.create_optimizer(model=trial_model, cfg=trial_train_cfg)
             train(
                 model=trial_model,
                 opt=opt,
                 train_loader=train_loader,
                 val_loader=val_loader,
-                cfg=cfg,
+                cfg=trial_cfg,
             )
 
     run_sweep(cfg, trial_fn=_sweep_trial)
@@ -386,11 +476,89 @@ def _run_validate(cfg: DictConfig) -> None:
 def _run_test(cfg: DictConfig) -> None:
     model = ModelFactory.create_model(cfg)
     test_loader = create_test_dataloader(cfg)
+    model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower()
+    cm_path = (
+        Path(str(cfg.get("output_path")))
+        if cfg.get("output_path")
+        else Path("outputs/eval") / f"{model_name}_confusion_matrix.png"
+    )
     evaluate_on_test(
         model=model,
         test_loader=test_loader,
         cfg=cfg,
         artifact_name=cfg.get("artifact_name"),
+        confusion_matrix_path=cm_path,
+    )
+
+
+def _run_gradcam(cfg: DictConfig) -> None:
+    """Generate Grad-CAM heatmaps for either a single `image_path` or the CUB-200 test split."""
+    from PIL import Image
+
+    device = resolve_device(cfg)
+    model = ModelFactory.create_model(cfg).to(device)
+    model_name = str(cfg.get("model_name", "custom_cnn")).strip().lower()
+    train_cfg = get_section(cfg, "training")
+    data_cfg = get_section(cfg, "data")
+
+    resume_from = train_cfg.get("resume_from")
+    artifact_name = cfg.get("artifact_name")
+    if resume_from:
+        ckpt_dir = train_cfg.get("checkpoint_dir", "outputs/checkpoints")
+        ckpt_path = resolve_checkpoint_path(
+            resume_from, ckpt_dir, default_filename="best_checkpoint.pt"
+        )
+        load_checkpoint(filepath=ckpt_path, model=model, device=device)
+        print(f"[Grad-CAM] Loaded checkpoint: {ckpt_path}")
+    elif artifact_name:
+        artifact_ref = resolve_artifact_ref(cfg, artifact_name=artifact_name)
+        load_model_from_wandb(model=model, artifact_ref=artifact_ref, device=device)
+        print(f"[Grad-CAM] Loaded W&B artifact: {artifact_ref}")
+    else:
+        print(
+            "[Grad-CAM] Warning: neither `training.resume_from` nor `artifact_name` was set; "
+            "using current/initialized model weights."
+        )
+
+    class_names = load_cub_class_names(data_cfg.get("data_dir", "data"))
+    image_path = cfg.get("image_path")
+    output_path = cfg.get("output_path")
+
+    if image_path:
+        image_size = int(data_cfg.get("image_size", 224))
+        _, val_transform = get_cub200_transforms(image_size=image_size)
+        img = Image.open(Path(str(image_path)).expanduser().resolve()).convert("RGB")
+        tensor = val_transform(img).unsqueeze(0).to(device)
+
+        with GradCAM(model) as gradcam:
+            cams, pred_classes, pred_probs = gradcam.generate(tensor)
+
+        pred_idx = int(pred_classes[0])
+        pred_prob = float(pred_probs[0])
+        pred_name = class_names[pred_idx] if 0 <= pred_idx < len(class_names) else f"Class {pred_idx}"
+        out_file = Path(str(output_path)) if output_path else Path("outputs/gradcam") / f"{model_name}_single.png"
+        saved = save_gradcam_single(
+            tensor[0],
+            cams[0],
+            out_file,
+            title=f"Pred: {pred_name} ({pred_prob * 100:.1f}%)",
+        )
+        print(f"[Grad-CAM] Predicted '{pred_name}' ({pred_prob * 100:.1f}%) -> saved to {saved}")
+        return
+
+    test_loader = create_test_dataloader(cfg)
+    out_dir = Path(str(output_path)) if output_path else Path("outputs/gradcam") / model_name
+    result = generate_gradcam_report(
+        model=model,
+        dataloader=test_loader,
+        device=device,
+        output_dir=out_dir,
+        class_names=class_names,
+    )
+    print(
+        f"[Grad-CAM] Saved report to {out_dir} "
+        f"(correct={result['correct_count']}, wrong={result['wrong_count']}, "
+        f"summary={result['summary_path']})"
     )
 
 
@@ -564,15 +732,6 @@ def _run_captioning_validate(cfg: DictConfig) -> None:
         device=device,
     )
     model.to(device)
-    if cap_cfg.get("resume_from"):
-        from src.training.checkpoint import load_checkpoint
-
-        ckpt_path = resolve_checkpoint_path(
-            cap_cfg.get("resume_from"),
-            cap_cfg.get("checkpoint_dir", "outputs/checkpoints/captioning"),
-            default_filename="best_checkpoint.pt",
-        )
-        load_checkpoint(filepath=ckpt_path, model=model, device=device)
     criterion = torch.nn.CrossEntropyLoss(ignore_index=vocab.pad_idx)
     metrics = evaluate_captioning(
         model=model,
@@ -581,7 +740,6 @@ def _run_captioning_validate(cfg: DictConfig) -> None:
         criterion=criterion,
         device=device,
         max_len=int(cap_cfg.get("max_len", 36)),
-        beam_size=int(cap_cfg.get("beam_size", 1)),
     )
     print(
         f"Captioning Validation -> "
@@ -652,6 +810,8 @@ _TASK_HANDLERS: Dict[str, Dict[str, Callable[[DictConfig], None]]] = {
         "eval": _run_validate,
         "test": _run_test,
         "evaluate": _run_test,
+        "gradcam": _run_gradcam,
+        "explain": _run_gradcam,
     },
     "colorization": {
         "train": _run_colorization_train,

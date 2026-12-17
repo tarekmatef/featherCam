@@ -1,0 +1,56 @@
+\section{Task 2: Image Colorization}
+\label{sec:task2}
+
+\subsection{Architecture: Encoder--Decoder U-Net in CIE Lab}
+To reuse the spatial representations learned in Task~1, we build \texttt{ColorizationModel} (\texttt{src/models/colorizer.py}), which pairs our trained visual encoder with a five-stage multi-scale U-Net decoder (\texttt{UNetColorizationDecoder}) inspired by~\cite{ronneberger2015unet}:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Encoder}: Extracts four hierarchical feature maps $[f_0, f_1, f_2, f_3]$ at spatial strides $4, 8, 16, 32$ from the replicated normalized lightness input $L_{\text{norm}}$.
+    \item \textbf{Decoder}: Progressively upsamples via bilinear interpolation, concatenating multi-scale encoder skip connections at strides $16, 8, 4$, followed by a stride $4 \to 2$ refinement block and a final stride $2 \to 1$ block that concatenates the full-resolution $L_{\text{norm}}$ channel to preserve crisp object edges. Each stage applies two $3\times 3$ Conv--BatchNorm--GELU layers (channels $512 \to 256 \to 128 \to 64 \to 32$).
+    \item \textbf{Output head}: A $1\times 1$ convolution followed by $\tanh$ predicts normalized chrominance $(\hat{a}, \hat{b}) \in [-1, 1]^2$, which is recombined with the ground-truth $L$ channel and converted back to RGB.
+\end{itemize}
+
+\subsection{Training Strategy and Experiments}
+We train with AdamW ($\texttt{lr}=10^{-3}$ for the decoder, $\texttt{weight\_decay}=10^{-4}$, $\texttt{batch\_size}=32$, 20 epochs, early stopping $\texttt{patience}=5$) in two progressive stages:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Stage 1 (Frozen Encoder)}: Freeze all encoder weights (kept in \texttt{eval()} mode to preserve BatchNorm/LayerNorm statistics) and train only the U-Net decoder to align chrominance reconstruction with the pretrained semantic features.
+    \item \textbf{Stage 2 (End-to-End Fine-Tuning)}: Unfreeze the encoder with a low differential learning rate ($\texttt{backbone\_lr}=10^{-5}$) to adapt visual features specifically for grayscale inputs.
+\end{enumerate}
+We also support and compare pixel-wise reconstruction losses (\texttt{L1}, \texttt{Smooth L1}, and \texttt{MSE}) because \texttt{MSE} tends to average over multimodal color distributions (producing desaturated/brownish predictions), whereas \texttt{L1} better preserves vivid plumage saturation.
+
+\subsection{Evaluation Metrics and Results}
+We evaluate colorization in RGB space using two complementary metrics:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{PSNR (Peak Signal-to-Noise Ratio, dB)}: Logarithmic measure of pixel-level fidelity inversely related to MSE; higher values indicate closer overall reconstruction to the ground-truth color image.
+    \item \textbf{MAE (Mean Absolute Error)}: Average absolute pixel difference; directly reflects perceptual color accuracy without disproportionately penalizing rare outliers.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Colorization evaluation on CUB-200-2011 (5,794 held-out test images) comparing Stage~1 frozen encoder vs.\ Stage~2 end-to-end fine-tuning with L1 loss in CIE Lab space.}
+\label{tab:task2_results}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Experiment} & \textbf{Encoder Mode} & \textbf{Best Val PSNR} & \textbf{Test PSNR (dB) $\uparrow$} & \textbf{Test MAE $\downarrow$} & \textbf{Test L1 Loss $\downarrow$} \\
+\midrule
+Stage 1 (Frozen) & Frozen & 24.44 dB & 24.33 dB & 0.0447 & 0.0651 \\
+\textbf{Stage 2 (Fine-tuned)} & \textbf{Unfrozen ($\text{lr}=10^{-5}$)} & \textbf{24.80 dB} & \textbf{24.60 dB} & \textbf{0.0441} & \textbf{0.0641} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{colorization_curves.png}
+    \caption{Task~2 Colorization training dynamics (\texttt{color-convnext-stage2-finetune-l1}): CIE Lab L1 loss (left), validation PSNR peaking at $24.80\text{ dB}$ (center), and validation MAE reaching $0.0432$ (right).}
+    \label{fig:colorization_curves}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.72\textwidth]{colorization_samples.jpg}
+    \caption{Qualitative Task~2 colorization results (\texttt{Grayscale Input} $|$ \texttt{Predicted Color} $|$ \texttt{Ground Truth}): the U-Net decoder cleanly separates warm brown bird plumage from cool blue ocean water (Rows~2--3), while blurred spray boundaries (Row~4) occasionally induce slight blue color bleeding.}
+    \label{fig:colorization_samples}
+\end{figure}
+
+\subsection{Analysis and Final Colorization Model Selection}
+Unfreezing our fine-tuned $87.47\%$ \texttt{ConvNeXt-Base} encoder at $\texttt{backbone\_lr}=10^{-5}$ in Stage~2 consistently outperformed the Stage~1 frozen baseline across every metric: best validation PSNR increased from $24.44\text{ dB} \to 24.80\text{ dB}$, held-out test PSNR rose by $+0.27\text{ dB}$ ($24.33\text{ dB} \to \mathbf{24.60\text{ dB}}$), and test MAE dropped from $0.0447 \to \mathbf{0.0441}$. This confirms that gentle end-to-end adaptation helps an RGB-pretrained encoder adjust its early and mid-level features to grayscale luminance inputs. Qualitatively (\Cref{fig:colorization_samples}), the full-resolution $L_{\text{norm}}$ skip connection preserves sharp feather boundaries while the multi-scale semantic skips assign realistic warm plumage hues and cool ocean backgrounds; minor color bleeding appears mainly under ambiguous water-spray boundaries (Row~4). We therefore select the \textbf{Stage~2 fine-tuned \texttt{ConvNeXt-Base} + U-Net (L1)} checkpoint as our final Task~2 model.

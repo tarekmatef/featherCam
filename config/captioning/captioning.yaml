@@ -1,23 +1,19 @@
 ---
-encoder_name: "convnext"                       # Options: "convnext", "custom_cnn", "feathernext", "mock"
+encoder_name: "convnext"                       # Options: "convnext", "mock"
 encoder_source: "wandb"                        # Options: "wandb", "checkpoint", "pretrained", "none"
-encoder_artifact: "convnext-weights:latest"    # Fine-tuned W&B artifact when encoder_source=wandb
+encoder_artifact: "convnext-weights:latest"    # Fine-tuned ConvNeXt W&B artifact when encoder_source=wandb
 encoder_checkpoint: null                       # Local .pt path when encoder_source=checkpoint
 freeze_encoder: true                           # Task 2.2: freeze visual encoder
 
-decoder_type: "lstm"                           # Options: "lstm", "transformer"
+decoder_type: "lstm"                           # Baseline decoder (extensible to "transformer")
 embed_dim: 256
 hidden_dim: 512
 num_layers: 1
-num_heads: 4                                   # Multi-head attention heads (decoder_type="transformer")
-ff_dim: 512                                    # Feed-forward width (decoder_type="transformer")
 dropout: 0.3
 
 min_freq: 2                                    # EDA: 1,970 tokens (99.77% train / 99.62% val coverage)
 max_len: 36                                    # EDA: p99 is 32 words (+ <bos>/<eos>)
 caption_sampling: "random"                     # Options: "random" (1/img/epoch), "all" (flatten all)
-val_beam_size: 1                               # Decoding beam size during training val epochs (1 = greedy)
-beam_size: 1                                   # Decoding beam size for validate/test/predict (1 = greedy, >1 = beam search)
 
 optimizer: "AdamW"
 lr: 0.001                                      # Decoder learning rate

@@ -1,6 +1,6 @@
 # FeatherCam
 
-Fine-grained bird species classification on the **Caltech-UCSD Birds-200-2011 (CUB-200-2011)** dataset (200 classes) built with PyTorch, Hydra, and Weights & Biases (W&B).
+End-to-end multimodal deep learning system on **Caltech-UCSD Birds-200-2011 (CUB-200-2011)** covering **(1) 200-class fine-grained classification & visual encoder training** (`FeatherNext` from scratch vs. `ConvNeXt-Base` transfer learning + Grad-CAM), **(2) CIE Lab image colorization** (U-Net decoder), and **(3) autoregressive image captioning** (LSTM decoder), built with PyTorch, Hydra, and Weights & Biases (W&B).
 
 ---
 
@@ -9,8 +9,9 @@ Fine-grained bird species classification on the **Caltech-UCSD Birds-200-2011 (C
 - **Checkpointing & Error Recovery**: Saves atomic `latest_checkpoint.pt` and `best_checkpoint.pt` state files (model weights, optimizer state, epoch counter, metric history, and early stopping state) under `outputs/checkpoints/` so interrupted runs can be resumed seamlessly.
 - **Early Stopping**: Monitors `val_loss` (or `val_acc`) with configurable patience (`default: 5`) and restores the best model weights before uploading the final artifact to W&B.
 - **Gradient Monitoring**: Logs parameter gradients via `wandb.watch` during training to monitor for vanishing or exploding gradients.
-- **Bayesian Hyperparameter Tuning**: Integrated W&B Sweeps (`run_mode=tune`) optimizing `lr` and `weight_decay`.
-- **W&B Artifact Test Evaluation**: Evaluates any trained model artifact stored in W&B directly against the held-out CUB-200-2011 test split (`run_mode=test`).
+- **Hyperparameter Tuning**: Integrated W&B Sweeps (`run_mode=tune`) supporting `grid`, `random`, `both`, and `bayes` across `arch`, `optim`, and `all` scopes.
+- **Regularization & Scheduling**: Supports depth-scaled ResNeXt `group_dropout`, `head_dropout`, training `label_smoothing`, and linear-warmup `cosine` LR annealing.
+- **Multi-Metric Test Evaluation & Explainability**: Evaluates checkpoints or W&B artifacts on the held-out test split with Top-1/Top-5 accuracy, Macro Precision/Recall/F1, and confusion matrix plots (`run_mode=test`), plus Grad-CAM attribution grids (`run_mode=gradcam`).
 
 ---
 
@@ -21,41 +22,58 @@ featherCam/
 ├── .python-version               # Pinned Python version (3.12) for uv
 ├── pyproject.toml                # Project dependencies, cpu/cu126 extras, and pytest config
 ├── uv.lock                       # Reproducible lockfile across CPU and CUDA environments
+├── requirements.txt              # Exported pip-compatible dependency list
 ├── config/
 │   ├── main.yaml                 # Top-level Hydra configuration
+│   ├── captioning/captioning.yaml # Captioning encoder, LSTM decoder, vocab, and viz settings
 │   ├── colorization/colorization.yaml # Colorization encoder, loss, and viz settings
 │   ├── data/cub200.yaml          # Dataset & stratified split settings
 │   ├── tracker/wandb.yaml        # W&B entity and project settings
-│   └── training/training.yaml    # Optimizer, checkpointing, early stopping, and sweep settings
+│   └── training/training.yaml    # Optimizer, scheduler, label smoothing, early stopping, sweeps
+├── docs/report/                  # Modular LaTeX final report (`main.tex`, `sections/`, `figures/`)
+├── notebooks/
+│   ├── cub200_eda.ipynb          # 5-stage Observe -> Deduce -> Action multimodal EDA notebook
+│   └── captioning_eda.ipynb      # Caption vocabulary & length EDA notebook
 ├── src/
-│   ├── cli.py                    # Main CLI entrypoint (classification & colorization)
+│   ├── cli.py                    # Unified Hydra CLI (classification, colorization, captioning, gradcam)
 │   ├── config_utils.py           # Config section, device, and checkpoint path helpers
 │   ├── data/
+│   │   ├── captioning.py         # CUB-200 caption cleaning, vocabulary, Dataset, and DataLoaders
 │   │   ├── color_space.py        # Pure-PyTorch CIE Lab <-> sRGB conversions
 │   │   ├── colorization.py       # CUB-200 Lab (L -> ab) Dataset and DataLoaders
 │   │   └── cub200.py             # CUB-200-2011 downloader, Dataset, and DataLoaders
 │   ├── evaluation/
+│   │   ├── captioning_metrics.py # Multi-reference BLEU-1/BLEU-4, ROUGE-L, test eval & predict
 │   │   ├── colorization_metrics.py # PSNR, MAE, test evaluation, and single-image predict
-│   │   └── evaluator.py          # Classification test evaluation from checkpoints or W&B artifacts
+│   │   └── evaluator.py          # Top-1/Top-5 acc, Macro P/R/F1, confusion matrix & W&B attachment
 │   ├── models/
+│   │   ├── captioner.py          # Frozen encoder + autoregressive LSTM caption decoder
 │   │   ├── colorizer.py          # ConvNeXt U-Net colorization model
-│   │   ├── customcnn.py          # FeatherNext / FeatherCam / MockFeatherCam architectures
+│   │   ├── customcnn.py          # FeatherNext (ResNeXt-style with depth-scaled group dropout)
 │   │   └── factory.py            # ModelFactory registry
 │   ├── tracking/
 │   │   └── wandb_tracker.py      # Centralized W&B runs, metrics, images, sweeps, and artifacts
 │   ├── training/
+│   │   ├── captioning_trainer.py # Teacher-forced captioning training loop & vocab checkpointing
 │   │   ├── checkpoint.py         # Atomic checkpoint save/load utilities
 │   │   ├── colorization_trainer.py # Colorization training loop, loss & W&B visualization
 │   │   ├── early_stopping.py     # EarlyStopping monitor & best-weight restoration
 │   │   ├── optimizer.py          # OptimizerFactory with split head/decoder vs backbone LRs
-│   │   └── trainer.py            # Classification training & validation epoch loops
+│   │   └── trainer.py            # Classification training loop (warmup+cosine, label smoothing)
 │   └── visualization/
-│       └── colorization_viz.py   # Side-by-side grayscale/predicted/ground-truth grids
+│       ├── captioning_viz.py     # Generated vs. reference caption visual panels
+│       ├── colorization_viz.py   # Side-by-side grayscale/predicted/ground-truth grids
+│       └── gradcam.py            # Grad-CAM attribution overlays & correct/wrong report grids
 └── tests/
+    ├── test_captioning.py        # Unit tests for caption vocab, LSTM decoder, BLEU/ROUGE-L, CLI
     ├── test_colorization.py      # Unit tests for Lab conversion, U-Net colorizer, metrics, and CLI
+    ├── test_evaluator_metrics.py # Unit tests for Top-1/Top-5, Macro P/R/F1, and confusion matrix
     ├── test_factory.py           # Unit tests for models, dataloaders, checkpointing, and evaluation
-    ├── test_modules.py           # Unit tests for config helpers, factories, tracking, evaluator, and CLI
-    └── test_wandb.py             # End-to-end W&B artifact upload/reload test
+    ├── test_gradcam.py           # Unit tests for Grad-CAM hooks, heatmaps, and report grids
+    ├── test_modules.py           # Unit tests for config helpers, factories, tracking, and CLI
+    ├── test_stage4_regularization.py # Unit tests for group dropout, label smoothing, cosine warmup
+    ├── test_wandb.py             # End-to-end W&B artifact upload/reload test
+    └── test_wandb_hygiene.py     # Unit tests for structured W&B naming, grouping, and test logging
 ```
 
 ---
@@ -76,6 +94,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ```bash
 uv sync --extra cpu
+# Or with pip:
+# pip install -r requirements.txt
 ```
 
 Run commands with `uv run --extra cpu ...` (or activate `.venv/bin/activate` and run `python ...` directly).
@@ -151,21 +171,21 @@ Run Bayesian hyperparameter tuning over `lr` (`[1e-5, 1e-2]`) and `weight_decay`
 uv run --extra cpu python src/cli.py run_mode=tune training.sweep_count=10
 ```
 
-### D. Evaluate a Model from W&B on the Held-Out Test Set
-Evaluate the latest trained model artifact for `model_name` on the official CUB-200-2011 test split (`is_train == 0`):
+### D. Evaluate a Model on the Held-Out Test Set & Generate Grad-CAM
+Evaluate any trained model from a W&B artifact or local checkpoint on the official CUB-200-2011 test split (computes Top-1/Top-5 accuracy, Macro Precision/Recall/F1, and saves a confusion matrix plot):
 
 ```bash
-uv run --extra cpu python src/cli.py run_mode=test model_name=custom_cnn
-```
+# Test FeatherNext from W&B artifact
+uv run --extra cpu python src/cli.py run_mode=test model_name=custom_cnn 'model.num_blocks=[2,3,4,6,3]' model.cardinality=32 model.base_width=2 artifact_name=custom_cnn-weights:latest output_path=outputs/eval/cm_feathernext.png
 
-To pick a specific model artifact name or version from W&B:
+# Test ConvNeXt-Base from W&B artifact
+uv run --extra cpu python src/cli.py run_mode=test model_name=convnext artifact_name=convnext-weights:latest output_path=outputs/eval/cm_convnext.png
 
-```bash
-# By short artifact name (resolves to <entity>/<project>/<artifact_name>:latest)
-uv run --extra cpu python src/cli.py run_mode=test artifact_name=custom_cnn-weights:v2
+# Generate Grad-CAM correct & misclassified grids on the test set
+uv run --extra cpu python src/cli.py run_mode=gradcam model_name=convnext artifact_name=convnext-weights:latest output_path=outputs/gradcam/convnext
 
-# Or by full W&B artifact path
-uv run --extra cpu python src/cli.py run_mode=test artifact_name=feathercam/feathercam-cnn/custom_cnn-weights:latest
+# Generate Grad-CAM for a single image
+uv run --extra cpu python src/cli.py run_mode=gradcam model_name=convnext artifact_name=convnext-weights:latest image_path=path/to/bird.jpg output_path=outputs/gradcam/bird.png
 ```
 
 ---
@@ -204,10 +224,27 @@ uv run --extra cpu python src/cli.py task=colorization run_mode=predict image_pa
 
 ---
 
+### F. Image Captioning (Task 2.2 — Frozen ConvNeXt + Autoregressive LSTM Decoder)
+
+Trains an autoregressive LSTM decoder conditioned on the frozen fine-tuned `convnext` encoder (`convnext-weights:latest`):
+
+```bash
+# Train frozen ConvNeXt + LSTM captioner (25 epochs, random caption sampling)
+uv run --extra cpu python src/cli.py task=captioning
+
+# Evaluate on the held-out CUB-200 test split (multi-reference BLEU-1/BLEU-4, ROUGE-L, Perplexity)
+uv run --extra cpu python src/cli.py task=captioning run_mode=test captioning.resume_from=outputs/checkpoints/captioning/best_checkpoint.pt
+
+# Single-image caption generation
+uv run --extra cpu python src/cli.py task=captioning run_mode=predict image_path=path/to/bird.jpg output_path=outputs/bird_caption.png
+```
+
+---
+
 ## 4. Running Unit Tests
 
 Run the offline test suite with `pytest`:
 
 ```bash
-uv run --extra cpu pytest tests/test_factory.py tests/test_modules.py tests/test_colorization.py -v
+uv run --extra cpu pytest tests/ --ignore=tests/test_wandb.py -v
 ```

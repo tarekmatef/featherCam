@@ -69,7 +69,8 @@ class OptimizerFactory:
             )
 
         lr = float(cfg.get("lr", 1e-3))
-        backbone_lr = float(cfg.get("backbone_lr", 1e-5))
+        raw_backbone_lr = cfg.get("backbone_lr")
+        backbone_lr = float(raw_backbone_lr) if raw_backbone_lr is not None else 1e-5
         weight_decay = float(cfg.get("weight_decay", 1e-2))
         params = _split_param_groups(model, lr=lr, backbone_lr=backbone_lr)
 

@@ -6,7 +6,6 @@ import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from omegaconf import DictConfig
-import numpy as np
 from PIL import Image
 import torch
 from torch.utils.data import DataLoader, Dataset
@@ -262,7 +261,7 @@ def get_cub200_transforms(
         [
             transforms.RandomResizedCrop(
                 (image_size, image_size),
-                scale=(0.6, 1.0),
+                scale=(0.75, 1.0),
                 ratio=(0.8, 1.25),
             ),
             transforms.RandomHorizontalFlip(p=0.5),
@@ -270,8 +269,8 @@ def get_cub200_transforms(
             transforms.ColorJitter(
                 brightness=0.2,
                 contrast=0.2,
-                saturation=0.2,
-                hue=0.05,
+                saturation=0.1,
+                hue=0.0,
             ),
             transforms.ToTensor(),
             transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
@@ -391,21 +390,6 @@ def create_test_dataloader(
         num_workers=settings["num_workers"],
         pin_memory=settings["pin_memory"],
     )
-
-
-def denormalize_tensor(
-    tensor: torch.Tensor,
-    mean: Tuple[float, float, float] = IMAGENET_MEAN,
-    std: Tuple[float, float, float] = IMAGENET_STD,
-) -> np.ndarray:
-    """Invert channel normalization on a `(C, H, W)` image tensor to `(H, W, 3)` RGB in `[0, 1]`."""
-    img = tensor.detach().cpu().float()
-    if img.ndim == 4:
-        img = img[0]
-    mean_t = torch.tensor(mean, dtype=img.dtype).view(-1, 1, 1)
-    std_t = torch.tensor(std, dtype=img.dtype).view(-1, 1, 1)
-    unnorm = (img * std_t + mean_t).clamp(0.0, 1.0)
-    return unnorm.permute(1, 2, 0).numpy()
 
 
 if __name__ == "__main__":

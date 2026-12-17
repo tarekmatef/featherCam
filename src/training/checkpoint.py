@@ -61,11 +61,17 @@ def load_checkpoint(
     model.to(device)
 
     if optimizer is not None and "optimizer_state_dict" in checkpoint:
-        optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
-        for state in optimizer.state.values():
-            for k, v in state.items():
-                if isinstance(v, torch.Tensor):
-                    state[k] = v.to(device)
+        try:
+            optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+            for state in optimizer.state.values():
+                for k, v in state.items():
+                    if isinstance(v, torch.Tensor):
+                        state[k] = v.to(device)
+        except ValueError as exc:
+            print(
+                f"[Checkpoint] Skipping optimizer state restore ({exc}); "
+                "continuing with fresh optimizer state (e.g. encoder unfrozen for Stage 2)."
+            )
 
     if early_stopping is not None and "early_stopping" in checkpoint:
         early_stopping.load_state_dict(checkpoint["early_stopping"])

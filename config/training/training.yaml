@@ -1,8 +1,12 @@
 ---
 optimizer: "AdamW"       # Options: "adam", "adamw", "sgd", "rmsprop"
-lr: 0.001                # Classifier head learning rate
-backbone_lr: 0.00001     # Backbone learning rate (1e-5)
+lr: 0.001                # Learning rate (head LR for pretrained convnext; full-model LR for custom_cnn)
+backbone_lr: null        # Auto: matches lr for custom_cnn (from scratch), 1e-5 for pretrained convnext
 weight_decay: 0.01
+label_smoothing: 0.0     # Cross-entropy label smoothing applied during training (e.g. 0.1)
+scheduler: "none"        # Options: "none", "cosine"
+warmup_epochs: 0         # Linear warmup epochs before cosine decay (e.g. 5)
+min_lr: 0.000001         # Minimum LR at end of cosine decay (eta_min)
 betas: [0.9, 0.999]
 eps: 0.00000001
 epochs: 10
@@ -11,9 +15,11 @@ checkpoint_dir: "outputs/checkpoints"
 log_checkpoints_to_wandb: true # Upload a versioned full-state checkpoint after each epoch
 resume_from: null        # Path to checkpoint file or true to resume from latest_checkpoint.pt
 early_stopping:
-  enabled: true
+  enabled: false
   monitor: "val_loss"    # Options: "val_loss", "val_acc"
   patience: 5
   min_delta: 0.0
   restore_best_weights: true
 sweep_count: 10
+sweep_method: "both"     # Options: "grid", "random", "both", "bayes"
+sweep_scope: "all"       # Options: "arch", "optim", "all"

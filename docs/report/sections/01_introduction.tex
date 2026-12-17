@@ -1,0 +1,16 @@
+\section{Introduction and System Overview}
+\label{sec:intro}
+
+\subsection{Problem Statement}
+Fine-grained visual understanding requires extracting subtle, localized cues—such as plumage color, beak geometry, and wing patterns—and transferring those representations across heterogeneous downstream tasks. In \textbf{FeatherCam}, we build an end-to-end multimodal deep learning pipeline centered on a shared visual encoder that supports three progressive tasks:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Task 1 --- Fine-Grained Image Classification \& Encoder Training}: Classify 200 North American bird species, comparing a custom ResNeXt-inspired CNN (\texttt{FeatherNext}) trained from scratch against transfer learning with a pretrained \texttt{ConvNeXt-Base} backbone.
+    \item \textbf{Task 2 --- Image Colorization}: Reconstruct full-color bird photographs from grayscale luminance inputs in CIE Lab color space using a multi-scale U-Net decoder attached to our trained visual encoder.
+    \item \textbf{Task 3 --- Image-to-Text Generation (Captioning)}: Freeze the visual encoder and condition an autoregressive LSTM language decoder to generate natural-language descriptions of bird images.
+\end{enumerate}
+
+\subsection{Dataset Choice}
+We adopt the default \textbf{Caltech-UCSD Birds-200-2011 (CUB-200-2011)} dataset~\cite{wah2011cub} paired with the natural-language descriptions collected by Reed et al.~\cite{reed2016learning}. CUB-200-2011 is well suited to all three tasks for three reasons: (1) its 200 visually similar bird species make classification genuinely fine-grained, rewarding strong spatial representations; (2) vivid, species-specific plumage colors make grayscale colorization semantically meaningful rather than arbitrary; and (3) ten human-written captions per image directly reference visual attributes (beak, crown, breast, wings), providing rich supervision for image-to-text generation while staying compact ($\approx 1.1\text{ GB}$) for T4 GPU training.
+
+\subsection{Modular Architecture and Experiment Tracking}
+The codebase is implemented in pure Python and PyTorch~\cite{paszke2019pytorch}, organized into decoupled modules (\texttt{src/data}, \texttt{src/models}, \texttt{src/training}, \texttt{src/evaluation}, \texttt{src/visualization}, \texttt{src/tracking}) driven by a unified Hydra-based CLI (\texttt{src/cli.py}). All configurations live in versioned YAML files under \texttt{config/}, and every training and sweep run is logged to \textbf{Weights \& Biases (W\&B)} with hyperparameters, per-epoch train/validation curves, parameter counts, qualitative visualizations, and model checkpoint artifacts.

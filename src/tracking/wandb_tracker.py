@@ -16,14 +16,89 @@ except ImportError:
     wandb = None
 
 
+SWEEP_METHODS = ("grid", "random", "both", "bayes")
+SWEEP_SCOPES = ("arch", "optim", "all")
+
 DEFAULT_SWEEP_CONFIG: Dict[str, Any] = {
-    "method": "bayes",
+    "method": "random",
     "metric": {"name": "val/loss", "goal": "minimize"},
     "parameters": {
-        "lr": {"distribution": "log_uniform_values", "min": 1e-5, "max": 1e-2},
-        "weight_decay": {"distribution": "log_uniform_values", "min": 1e-5, "max": 1e-1},
+        "lr": {"distribution": "log_uniform_values", "min": 1e-4, "max": 3e-3},
+        "weight_decay": {"distribution": "log_uniform_values", "min": 1e-3, "max": 1e-1},
     },
 }
+
+DEFAULT_GRID_SWEEP_CONFIG: Dict[str, Any] = {
+    "method": "grid",
+    "metric": {"name": "val/loss", "goal": "minimize"},
+    "parameters": {
+        "lr": {"values": [3e-4, 1e-3, 2e-3]},
+        "weight_decay": {"values": [1e-2, 5e-2]},
+    },
+}
+
+_CUSTOM_CNN_ARCH_PARAMETERS: Dict[str, Any] = {
+    "num_blocks": {
+        "values": [
+            [2, 2, 2, 2],          # 4-stage (28x28, 512 ch)
+            [2, 3, 4, 3],          # 4-stage deeper (28x28, 512 ch)
+            [2, 3, 4, 6, 3],       # 5-stage (14x14, 1024 ch)
+            [2, 3, 4, 6, 4, 3],    # 6-stage default (7x7, 2048 ch)
+            [3, 4, 6, 8, 4, 3],    # 6-stage deep (7x7, 2048 ch)
+        ]
+    },
+    "cardinality": {"values": [4, 8, 16, 32]},
+    "base_width": {"values": [2, 4, 8]},
+}
+
+
+def build_sweep_config(
+    cfg: Optional[Union[Dict[str, Any], DictConfig]] = None,
+    method: str = "random",
+    scope: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Build a W&B sweep config (`grid`, `random`, or `bayes`) for `scope`:
+      - 'arch' : ResNeXt depth & breadth only (`custom_cnn`)
+      - 'optim': lr & weight_decay only
+      - 'all'  : optimizer params + ResNeXt arch params (for `custom_cnn`)
+    """
+    resolved_method = str(method).strip().lower()
+    if resolved_method not in ("grid", "random", "bayes"):
+        raise ValueError(
+            f"Unsupported sweep method: '{method}'. Expected one of: ('grid', 'random', 'bayes')."
+        )
+
+    train_cfg = get_section(cfg, "training")
+    resolved_scope = str(scope if scope is not None else train_cfg.get("sweep_scope", "all")).strip().lower()
+    if resolved_scope not in SWEEP_SCOPES:
+        raise ValueError(
+            f"Unsupported sweep_scope: '{resolved_scope}'. Expected one of: {list(SWEEP_SCOPES)}."
+        )
+
+    base = DEFAULT_GRID_SWEEP_CONFIG if resolved_method == "grid" else DEFAULT_SWEEP_CONFIG
+    model_name = (
+        str(cfg.get("model_name", "custom_cnn")).strip().lower()
+        if is_mapping_config(cfg)
+        else "custom_cnn"
+    )
+
+    params: Dict[str, Any] = {}
+    if resolved_scope in ("optim", "all"):
+        params.update(base["parameters"])
+    if resolved_scope in ("arch", "all"):
+        if model_name == "custom_cnn":
+            params.update(_CUSTOM_CNN_ARCH_PARAMETERS)
+        elif resolved_scope == "arch":
+            raise ValueError(
+                f"sweep_scope='arch' is only supported for model_name='custom_cnn', got '{model_name}'."
+            )
+
+    return {
+        "method": resolved_method,
+        "metric": dict(base["metric"]),
+        "parameters": params,
+    }
 
 
 def _format_compact_float(value: Any) -> str:
@@ -252,6 +327,21 @@ def watch_model(
         wandb.watch(model, log=log, log_freq=log_freq)
 
 
+def log_model_summary(model: nn.Module) -> Dict[str, int]:
+    """Compute and log total & learnable parameter counts to the active W&B run summary."""
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    stats = {
+        "model/total_params": int(total_params),
+        "model/trainable_params": int(trainable_params),
+    }
+    if is_run_active():
+        summary = getattr(wandb.run, "summary", None)
+        if summary is not None:
+            summary.update(stats)
+    return stats
+
+
 def log_metrics(
     metrics: Dict[str, Any],
     step: Optional[int] = None,
@@ -398,31 +488,58 @@ def log_summary_to_run(
         return False
 
 
+def resolve_sweep_project(cfg: Optional[Union[Dict[str, Any], DictConfig]] = None) -> Optional[str]:
+    """Resolve the dedicated W&B project for sweeps (defaults to `<project>-sweeps`)."""
+    tracker_cfg = get_section(cfg, "tracker")
+    explicit_sweep_project = tracker_cfg.get("sweep_project")
+    if explicit_sweep_project is not None and str(explicit_sweep_project).strip():
+        return str(explicit_sweep_project).strip()
+    base_project = tracker_cfg.get("project")
+    if base_project is not None and str(base_project).strip():
+        return f"{str(base_project).strip()}-sweeps"
+    return None
+
+
 def run_sweep(
     cfg: Union[Dict[str, Any], DictConfig],
     trial_fn: Callable[[], None],
     sweep_cfg: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Create and run a W&B sweep agent for `trial_fn`."""
+    """Create and run W&B sweep agent(s) for `trial_fn` in an isolated sweep project."""
     if wandb is None:
         raise ImportError("wandb is not installed.")
 
     tracker_cfg = get_section(cfg, "tracker")
     train_cfg = get_section(cfg, "training")
     entity = tracker_cfg.get("entity")
-    project = tracker_cfg.get("project")
-    sweep_id = wandb.sweep(
-        sweep=sweep_cfg or DEFAULT_SWEEP_CONFIG,
-        entity=entity,
-        project=project,
-    )
-    wandb.agent(
-        sweep_id,
-        function=trial_fn,
-        entity=entity,
-        project=project,
-        count=int(train_cfg.get("sweep_count", 10)),
-    )
+    project = resolve_sweep_project(cfg)
+    count = int(train_cfg.get("sweep_count", 10))
+
+    if sweep_cfg is not None:
+        sweep_configs = [sweep_cfg]
+    else:
+        sweep_method = str(train_cfg.get("sweep_method", "both")).strip().lower()
+        if sweep_method not in SWEEP_METHODS:
+            raise ValueError(
+                f"Unsupported sweep_method: '{sweep_method}'. "
+                f"Supported options are: {list(SWEEP_METHODS)}"
+            )
+        methods = ("grid", "random") if sweep_method == "both" else (sweep_method,)
+        sweep_configs = [build_sweep_config(cfg, method=m) for m in methods]
+
+    for active_sweep_cfg in sweep_configs:
+        sweep_id = wandb.sweep(
+            sweep=active_sweep_cfg,
+            entity=entity,
+            project=project,
+        )
+        wandb.agent(
+            sweep_id,
+            function=trial_fn,
+            entity=entity,
+            project=project,
+            count=count,
+        )
 
 
 @contextmanager
@@ -432,22 +549,45 @@ def sweep_trial(
     """Context manager for a single W&B sweep trial, yielding `wandb.config`."""
     if wandb is None:
         raise ImportError("wandb is not installed.")
-    with wandb.init() as run:
+
+    task = (
+        str(cfg.get("task", "classification")).strip().lower()
+        if is_mapping_config(cfg)
+        else "classification"
+    )
+    model_name = (
+        str(cfg.get("model_name", "custom_cnn")).strip().lower()
+        if is_mapping_config(cfg)
+        else "custom_cnn"
+    )
+    tracker_cfg = get_section(cfg, "tracker")
+    explicit_group = tracker_cfg.get("group")
+    group = (
+        str(explicit_group).strip()
+        if explicit_group is not None and str(explicit_group).strip()
+        else f"sweep-{model_name}"
+    )
+
+    with wandb.init(job_type="sweep", group=group) as run:
         if run is not None:
-            task = (
-                str(cfg.get("task", "classification")).strip().lower()
-                if is_mapping_config(cfg)
-                else "classification"
-            )
-            model_name = (
-                str(cfg.get("model_name", "custom_cnn")).strip().lower()
-                if is_mapping_config(cfg)
-                else "custom_cnn"
-            )
+            parts = [f"sweep-{model_name}"]
+            num_blocks = getattr(wandb.config, "num_blocks", None)
+            if num_blocks is not None:
+                parts.append("b" + "x".join(str(b) for b in num_blocks))
+            cardinality = getattr(wandb.config, "cardinality", None)
+            if cardinality is not None:
+                parts.append(f"c{cardinality}")
+            base_width = getattr(wandb.config, "base_width", None)
+            if base_width is not None:
+                parts.append(f"w{base_width}")
             lr = getattr(wandb.config, "lr", None)
             wd = getattr(wandb.config, "weight_decay", None)
-            if lr is not None and wd is not None:
-                run.name = f"sweep-{model_name}-lr{_format_compact_float(lr)}-wd{_format_compact_float(wd)}"
+            if lr is not None:
+                parts.append(f"lr{_format_compact_float(lr)}")
+            if wd is not None:
+                parts.append(f"wd{_format_compact_float(wd)}")
+            if len(parts) > 1:
+                run.name = "-".join(parts)
             existing_tags = list(getattr(run, "tags", ()) or ())
             run.tags = tuple(_dedupe_tags([*existing_tags, task, model_name, "sweep"]))
         yield wandb.config

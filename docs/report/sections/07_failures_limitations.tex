@@ -1,0 +1,27 @@
+\section{Failures, Limitations, and Future Work}
+\label{sec:failures}
+
+In accordance with honest scientific reporting, we document key failure modes and limitations encountered during development:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Over-deep from-scratch networks on a small dataset}: In Stage~1, our 6-stage \texttt{FeatherNext} configuration (\texttt{b3x4x6x8x4x3}, 28 blocks, 2048 final channels) converged substantially slower than 4- and 5-stage variants ($\approx 3.5\%$ vs.\ $\approx 5.7\%$ val accuracy at Epoch~10) while incurring high per-epoch cost. With only $\approx 4{,}795$ training images across 200 classes, extreme depth and channel width suffer from both slower early gradient propagation and severe overparameterization.
+    \item \textbf{From-scratch low-data generalization ceiling}: In Stage~2--3, constant-LR \texttt{FeatherNext} entered severe overfitting by epoch 30 ($\approx 65\%$ train acc vs.\ $\approx 21\%$ val acc, val loss rebounding to $4.07\text{--}4.32$). Stage~4 regularization (depth-scaled group dropout, head dropout, label smoothing, cosine warmup, and EDA augmentation fixes) eliminated the val-loss rebound and raised held-out test performance to $29.32\%$ Top-1 / $54.71\%$ Top-5 accuracy ($\text{test loss}=3.35$), yet a wide train--val gap ($95.8\%$ vs.\ $27.9\%$) remains due to CUB-200's extreme scarcity ($\approx 24$ training images per species across 200 fine-grained classes with $68\%$ median background).
+    \item \textbf{Early validation loss spikes under constant learning rate}: Under constant AdamW $\texttt{lr}=10^{-3}$ without warmup, isolated validation loss spikes appeared even while epoch-averaged training loss decreased smoothly—a characteristic symptom of BatchNorm train/eval statistics lag and edge-of-stability steps.
+    \item \textbf{Accidental \texttt{backbone\_lr=1e-5} throttling on from-scratch \texttt{FeatherNext}}: Early \texttt{custom\_cnn} sweep runs inherited the transfer-learning default $\texttt{backbone\_lr}=10^{-5}$, which silently starved the randomly initialized \texttt{FeatherNext} backbone while only the linear head updated at $10^{-3}$. As shown in \Cref{fig:backbone_lr_bug}, the 6-stage model stalled near random chance ($<1\%$ val acc, $\text{val loss}\approx 5.3$) and even the shallow 4-stage model barely reached $2\%$ val acc at Epoch~10. Implementing model-aware auto-resolution (\texttt{\_resolve\_classification\_backbone\_lr} in \texttt{src/cli.py}, setting $\texttt{backbone\_lr}=\texttt{lr}$ for from-scratch \texttt{custom\_cnn} and preserving differential LRs for pretrained \texttt{convnext}) resolved the issue immediately.
+    \item \textbf{Colorization and captioning failure modes}: In Task~2, pixel-wise CIE Lab L1 regression yields slightly softer plumage saturation than ground truth on vivid species and exhibits occasional blue color bleeding across blurred bird--water splash boundaries (\Cref{fig:colorization_samples}, Row~4), reflecting inherent color ambiguity without an adversarial or perceptual loss. In Task~3, greedy \texttt{argmax} decoding on the single-layer LSTM without spatial attention favors CUB-200's dominant sentence template (\textit{``this bird has \dots''}) and sometimes misses localized details (e.g., webbed feet or curved bill shape), which motivated the stronger 2-layer Transformer decoder ($+0.179$ Test BLEU-4).
+\end{enumerate}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{backbone_lr_1e-5_bad_tuning.png}
+    \caption{Diagnostic W\&B plot from early \texttt{FeatherNext} sweeps where inheriting $\texttt{backbone\_lr}=10^{-5}$ throttled the randomly initialized backbone, stalling validation accuracy at $0.7\text{--}2.1\%$ over 10 epochs.}
+    \label{fig:backbone_lr_bug}
+\end{figure}
+
+\subsection{Future Work}
+Given additional compute and time, the highest-leverage next steps would be:
+\begin{itemize}[leftmargin=*]
+    \item Adding \textbf{linear LR warmup + cosine annealing}, \textbf{label smoothing}, \textbf{MixUp/CutMix}, and \textbf{stochastic depth (DropPath)} to narrow the from-scratch generalization gap on \texttt{FeatherNext}.
+    \item Incorporating a \textbf{perceptual or adversarial (GAN) loss} alongside L1 for colorization to sharpen vivid plumage colors.
+    \item Upgrading the captioning decoder with \textbf{spatial attention over convolutional feature grids} (or a lightweight Transformer decoder) and \textbf{beam search} decoding.
+\end{itemize}
