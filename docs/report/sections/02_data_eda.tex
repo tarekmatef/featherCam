@@ -21,7 +21,7 @@ CUB-200-2011 spans 200 bird species with an official training split of 5,994 ima
 \subsection{Stage 2: Split and Leakage Audit}
 \begin{figure}[H]
     \centering
-    \includegraphics[width=0.9\textwidth]{eda_stage2_duplicates.png}
+    \includegraphics[width=0.9\textwidth]{eda_stage2_duplicates.jpg}
     \caption{Stage 2 leakage audit: manual visual verification of the one exact MD5 train/val duplicate and two 64-bit dHash train/test near-duplicate pairs.}
     \label{fig:eda_stage2_dups}
 \end{figure}
@@ -42,7 +42,7 @@ CUB-200-2011 spans 200 bird species with an official training split of 5,994 ima
 
 \begin{figure}[H]
     \centering
-    \includegraphics[width=\textwidth]{eda_stage3_p10_small_birds.png}
+    \includegraphics[width=\textwidth]{eda_stage3_p10_small_birds.jpg}
     \caption{Stage 3 outlier audit: eight training samples from the bottom 10\% ($p_{10} \le 13.9\%$) bird foreground area ratio with ground-truth bounding boxes overlaid, illustrating off-center small birds, foliage clutter, and occasional watermarks.}
     \label{fig:eda_stage3_p10}
 \end{figure}
@@ -77,7 +77,7 @@ CUB-200-2011 spans 200 bird species with an official training split of 5,994 ima
 \subsection{Stage 5: Visual Inspection, Augmentation, and Lab Pair Verification}
 \begin{figure}[H]
     \centering
-    \includegraphics[width=0.95\textwidth]{eda_stage5_samples_aug_lab.png}
+    \includegraphics[width=0.95\textwidth]{eda_stage5_samples_aug_lab.jpg}
     \caption{Stage 5 visual audit: validation crops (Col.~1), stochastic classification augmentations preserving plumage hue and bird morphology (Cols.~2--3), and Task~2 CIE Lab grayscale lightness inputs $L$ (Col.~4).}
     \label{fig:eda_stage5_vis}
 \end{figure}

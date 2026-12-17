@@ -227,13 +227,13 @@ To verify whether our encoders attend to discriminative bird morphology rather t
     \centering
     \begin{subfigure}[b]{0.48\textwidth}
         \centering
-        \includegraphics[width=\textwidth]{gradcam_correct.png}
+        \includegraphics[width=\textwidth]{gradcam_correct.jpg}
         \caption{\texttt{FeatherNext}: correctly classified test images}
     \end{subfigure}
     \hfill
     \begin{subfigure}[b]{0.48\textwidth}
         \centering
-        \includegraphics[width=\textwidth]{gradcam_wrong.png}
+        \includegraphics[width=\textwidth]{gradcam_wrong.jpg}
         \caption{\texttt{FeatherNext}: misclassified test images}
     \end{subfigure}
     \caption{Grad-CAM overlays for from-scratch \texttt{FeatherNext} on held-out CUB-200 test images (showing intra-class behavior on \textit{Black-footed Albatross}). Correct predictions (left) localize the bird's wings and neck silhouette; errors (right) expose both fine-grained sibling confusion and habitat/background attention drift.}
@@ -242,7 +242,7 @@ To verify whether our encoders attend to discriminative bird morphology rather t
 
 \begin{figure}[H]
     \centering
-    \includegraphics[width=0.62\textwidth]{convnext_gradcam.png}
+    \includegraphics[width=0.62\textwidth]{convnext_gradcam.jpg}
     \caption{Grad-CAM overlays for fine-tuned \texttt{ConvNeXt-Base} on held-out CUB-200 test images (top 4: correctly classified; bottom 4: misclassified). Even when misclassifying an image, \texttt{ConvNeXt-Base} maintains razor-sharp focus on the bird's head, beak, and wing morphology and predicts the nearest sibling species (\textit{Sooty Albatross}).}
     \label{fig:gradcam_convnext}
 \end{figure}

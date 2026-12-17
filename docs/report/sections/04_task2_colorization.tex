@@ -26,17 +26,31 @@ We evaluate colorization in RGB space using two complementary metrics:
 
 \begin{table}[H]
 \centering
-\caption{Colorization evaluation on CUB-200-2011 across training stages and loss functions.}
+\caption{Colorization evaluation on CUB-200-2011 (5,794 held-out test images) comparing Stage~1 frozen encoder vs.\ Stage~2 end-to-end fine-tuning with L1 loss in CIE Lab space.}
 \label{tab:task2_results}
-\begin{tabular}{@{}lcccc@{}}
+\begin{tabular}{@{}lccccc@{}}
 \toprule
-\textbf{Experiment} & \textbf{Encoder Mode} & \textbf{Loss} & \textbf{PSNR (dB) $\uparrow$} & \textbf{MAE $\downarrow$} \\
+\textbf{Experiment} & \textbf{Encoder Mode} & \textbf{Best Val PSNR} & \textbf{Test PSNR (dB) $\uparrow$} & \textbf{Test MAE $\downarrow$} & \textbf{Test L1 Loss $\downarrow$} \\
 \midrule
-Stage 1 (Frozen) & Frozen & L1 & \todo{dB} & \todo{val} \\
-Stage 2 (Fine-tuned) & Unfrozen ($\text{lr}=10^{-5}$) & L1 & \todo{dB} & \todo{val} \\
-Loss Ablation (if run) & \todo{Frozen/FT} & MSE / Smooth L1 & \todo{dB} & \todo{val} \\
+Stage 1 (Frozen) & Frozen & 24.44 dB & 24.33 dB & 0.0447 & 0.0651 \\
+\textbf{Stage 2 (Fine-tuned)} & \textbf{Unfrozen ($\text{lr}=10^{-5}$)} & \textbf{24.80 dB} & \textbf{24.60 dB} & \textbf{0.0441} & \textbf{0.0641} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\todo{Insert W\&B training/validation PSNR and MAE curves, plus a qualitative figure grid showing Grayscale Input | Predicted Colorization | Ground Truth RGB across diverse bird species, and state the final selected colorization model.}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{colorization_curves.png}
+    \caption{Task~2 Colorization training dynamics (\texttt{color-convnext-stage2-finetune-l1}): CIE Lab L1 loss (left), validation PSNR peaking at $24.80\text{ dB}$ (center), and validation MAE reaching $0.0432$ (right).}
+    \label{fig:colorization_curves}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.72\textwidth]{colorization_samples.jpg}
+    \caption{Qualitative Task~2 colorization results (\texttt{Grayscale Input} $|$ \texttt{Predicted Color} $|$ \texttt{Ground Truth}): the U-Net decoder cleanly separates warm brown bird plumage from cool blue ocean water (Rows~2--3), while blurred spray boundaries (Row~4) occasionally induce slight blue color bleeding.}
+    \label{fig:colorization_samples}
+\end{figure}
+
+\subsection{Analysis and Final Colorization Model Selection}
+Unfreezing our fine-tuned $87.47\%$ \texttt{ConvNeXt-Base} encoder at $\texttt{backbone\_lr}=10^{-5}$ in Stage~2 consistently outperformed the Stage~1 frozen baseline across every metric: best validation PSNR increased from $24.44\text{ dB} \to 24.80\text{ dB}$, held-out test PSNR rose by $+0.27\text{ dB}$ ($24.33\text{ dB} \to \mathbf{24.60\text{ dB}}$), and test MAE dropped from $0.0447 \to \mathbf{0.0441}$. This confirms that gentle end-to-end adaptation helps an RGB-pretrained encoder adjust its early and mid-level features to grayscale luminance inputs. Qualitatively (\Cref{fig:colorization_samples}), the full-resolution $L_{\text{norm}}$ skip connection preserves sharp feather boundaries while the multi-scale semantic skips assign realistic warm plumage hues and cool ocean backgrounds; minor color bleeding appears mainly under ambiguous water-spray boundaries (Row~4). We therefore select the \textbf{Stage~2 fine-tuned \texttt{ConvNeXt-Base} + U-Net (L1)} checkpoint as our final Task~2 model.

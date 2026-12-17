@@ -1,37 +1,51 @@
 \section{Task 3: Image-to-Text Generation (Captioning)}
 \label{sec:task3}
 
-\subsection{Architecture: Frozen Visual Encoder + Autoregressive LSTM Decoder}
-Following the encoder--decoder neural captioning paradigm~\cite{vinyals2015show}, \texttt{src/models/captioner.py} freezes our fine-tuned visual encoder (\texttt{ConvNeXt-Base}) to extract a pooled global visual feature vector $\mathbf{v} \in \mathbb{R}^{D}$ and maps it into an autoregressive \texttt{LSTMCaptionDecoder}:
-\begin{enumerate}[leftmargin=*]
-    \item \textbf{Visual conditioning}: $\mathbf{v}$ passes through \texttt{LayerNorm}, $\tanh$, and \texttt{Dropout(0.3)}, then two separate linear projections initialize the LSTM hidden state $\mathbf{h}_0$ and cell state $\mathbf{c}_0$ ($\texttt{hidden\_dim}=512$, $\texttt{num\_layers}=1$).
-    \item \textbf{Token embedding \& sequence modeling}: Input tokens are embedded into $\mathbb{R}^{256}$ (\texttt{embed\_dim}=256, \texttt{Dropout(0.3)}) and processed by the LSTM.
-    \item \textbf{Vocabulary projection}: Hidden states pass through \texttt{Dropout(0.3)} and a linear output layer over the 1,970-token vocabulary.
-\end{enumerate}
-During training, we use teacher forcing with cross-entropy loss (ignoring padding tokens) and gradient clipping ($\texttt{grad\_clip}=1.0$). At inference time, captions are generated autoregressively via greedy decoding starting from \texttt{<bos>} until \texttt{<eos>} or $\texttt{max\_len}=36$ tokens are produced.
+\subsection{Architectures: Frozen Visual Encoder + Autoregressive Decoders}
+Following the encoder--decoder neural captioning paradigm~\cite{vinyals2015show}, we freeze our fine-tuned \texttt{ConvNeXt-Base} visual encoder to extract visual representations and compare two autoregressive sequence decoders over our EDA-derived 1,970-token vocabulary ($\texttt{min\_freq}=2$ plus \texttt{<pad>}, \texttt{<bos>}, \texttt{<eos>}, \texttt{<unk>}; $\texttt{max\_len}=36$):
 
-\subsection{Training Settings and Caption Sampling}
-Each image has ten ground-truth captions. We train with AdamW ($\texttt{lr}=10^{-3}$, $\texttt{weight\_decay}=10^{-4}$, $\texttt{batch\_size}=32$, 25 epochs, early stopping $\texttt{patience}=5$) and support two sampling modes: \texttt{random} (sampling one caption per image per epoch to avoid overfitting image features within an epoch) and \texttt{all} (flattening all image--caption pairs).
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{LSTM Baseline (\texttt{LSTMCaptionDecoder}, \texttt{src/models/captioner.py})}: Projects the pooled global visual vector $\mathbf{v} \in \mathbb{R}^{1024}$ through \texttt{LayerNorm}, $\tanh$, and \texttt{Dropout(0.3)} into two linear heads initializing $(\mathbf{h}_0, \mathbf{c}_0)$ of a 1-layer LSTM ($\texttt{embed\_dim}=256$, $\texttt{hidden\_dim}=512$, $\texttt{dropout}=0.3$), followed by a linear vocabulary projection $\mathbb{R}^{512} \to \mathbb{R}^{1970}$.
+    \item \textbf{Transformer Decoder (2-Layer, 4-Head)}: Replaces recurrent hidden-state propagation with a 2-layer causal Transformer decoder ($\texttt{embed\_dim}=256$, $\texttt{num\_heads}=4$, $\texttt{ff\_dim}=512$, $\texttt{dropout}=0.3$, $\texttt{lr}=5\times 10^{-4}$) attending directly to visual features.
+\end{enumerate}
+
+During training, both decoders use teacher forcing with token-level cross-entropy loss (ignoring \texttt{<pad>} indices), gradient clipping ($\texttt{grad\_clip}=1.0$), AdamW ($\texttt{weight\_decay}=10^{-4}$, $\texttt{batch\_size}=32$, 25 epochs), and \texttt{caption\_sampling="random"} (randomly sampling 1 of each image's 7--10 human captions per epoch as natural text augmentation). At inference time, captions are decoded autoregressively from \texttt{<bos>} via greedy \texttt{argmax} until either \texttt{<eos>} is emitted or the hard cap $\texttt{max\_len}=36$ is reached.
 
 \subsection{Evaluation Metrics and Results}
-Generated captions are evaluated against all ten human reference captions per test image using:
+Generated captions are scored on the 5,794 held-out CUB-200-2011 test images against \textbf{all 7--10 human reference captions per image} using standard multi-reference NLP metrics (\texttt{src/evaluation/captioning\_metrics.py}):
 \begin{itemize}[leftmargin=*]
-    \item \textbf{BLEU-4}: Modified $n$-gram precision up to 4-grams with a brevity penalty; measures phrasing fluency and exact multi-word overlap with reference descriptions.
-    \item \textbf{ROUGE-L}: Longest Common Subsequence (LCS) F-measure; captures structural similarity and recall of key visual attributes even when word order varies slightly.
+    \item \textbf{Corpus BLEU-1 / BLEU-4}: Clipped $n$-gram precision using the maximum reference count across all references per image and closest-reference brevity penalty; measures lexical accuracy (BLEU-1) and fluent 4-gram phrasing (BLEU-4).
+    \item \textbf{Multi-Reference ROUGE-L}: Longest Common Subsequence (LCS) F-measure ($\beta=1.2$) taking the maximum score across all references per image and averaging over the test set; captures structural attribute recall even when wording differs slightly.
+    \item \textbf{Perplexity ($\exp(\text{CE loss})$)}: Measures next-token predictive uncertainty under teacher forcing.
 \end{itemize}
 
 \begin{table}[H]
 \centering
-\caption{Image captioning evaluation on CUB-200-2011.}
+\caption{Image captioning evaluation on the held-out CUB-200-2011 test split (5,794 images, multi-reference scoring against all captions per image).}
 \label{tab:task3_results}
-\begin{tabular}{@{}lcccc@{}}
+\begin{tabular}{@{}lccccc@{}}
 \toprule
-\textbf{Experiment} & \textbf{Sampling} & \textbf{Val Loss $\downarrow$} & \textbf{BLEU-4 $\uparrow$} & \textbf{ROUGE-L $\uparrow$} \\
+\textbf{Decoder (Frozen \texttt{ConvNeXt-Base})} & \textbf{Test Loss} & \textbf{Test PPL $\downarrow$} & \textbf{Test BLEU-1 $\uparrow$} & \textbf{Test BLEU-4 $\uparrow$} & \textbf{Test ROUGE-L $\uparrow$} \\
 \midrule
-Frozen \texttt{ConvNeXt} + LSTM & \texttt{random} & \todo{val} & \todo{val} & \todo{val} \\
-Ablation (if run) & \todo{\texttt{all} / beam} & \todo{val} & \todo{val} & \todo{val} \\
+LSTM Baseline ($\texttt{lr}=10^{-3}$, 25 ep) & \textbf{2.2982} & \textbf{9.96} & 0.8671 & 0.5011 & 0.6028 \\
+\textbf{Transformer (2-layer, $\texttt{lr}=5\times 10^{-4}$)} & 2.5788 & 13.18 & \textbf{0.9146} & \textbf{0.6797} & \textbf{0.7470} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\todo{Insert W\&B training/validation loss, BLEU-4, and ROUGE-L curves, plus a qualitative table/figure showing test images alongside their generated captions and reference captions, and state the final selected captioning model.}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{captioning_curves.png}
+    \caption{Task~3 captioning validation curves over 25 epochs comparing our frozen \texttt{ConvNeXt-Base} + LSTM baseline (\texttt{cap-convnext-lstm-v2}) against the 2-layer Transformer decoder.}
+    \label{fig:captioning_curves}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.78\textwidth]{captioning_samples_lstm.jpg}
+    \caption{Qualitative Task~3 generated captions alongside human reference captions from our frozen \texttt{ConvNeXt-Base} + LSTM model. Across four distinct poses of \textit{Black-footed Albatross}, the decoder generates visually grounded descriptions capturing dark wings, brown crown, long black bill, and neck posture.}
+    \label{fig:captioning_samples}
+\end{figure}
+
+\subsection{Analysis and Final Captioning Model Selection}
+Retraining the LSTM baseline on our upgraded $87.47\%$ \texttt{ConvNeXt-Base} encoder lifted peak validation BLEU-4 from $0.4935 \to 0.5478$ (reaching \textbf{0.5011 Test BLEU-4}, \textbf{0.6028 Test ROUGE-L}, and \textbf{9.96 Test Perplexity}). Qualitatively (\Cref{fig:captioning_samples}), the LSTM produces accurate, pose-sensitive descriptions (\textit{``wings that are black''}, \textit{``long neck''}, \textit{``brown crown''}), though greedy decoding naturally favors CUB-200's most frequent sentence template (\textit{``this bird has \dots''}). Upgrading from the single-layer LSTM to the \textbf{2-layer Transformer decoder} delivered a substantial jump in generation quality (\textbf{0.6797 Test BLEU-4}, \textbf{0.7470 Test ROUGE-L}, \textbf{0.9146 Test BLEU-1}). We therefore select the \textbf{Frozen \texttt{ConvNeXt-Base} + Transformer decoder} as our highest-scoring captioning model (with the LSTM serving as our clean recurrent baseline).
