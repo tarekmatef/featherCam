@@ -135,13 +135,18 @@ def _save_validation_grid(
     max_samples: int,
     max_len: int,
     device: torch.device,
+    beam_size: int = 1,
 ) -> Optional[Path]:
     batch = next(iter(val_loader), None)
     if batch is None:
         return None
     images, _tokens, _lengths, references = batch
     model.eval()
-    gen_ids = model.generate(images[:max_samples].to(device), max_len=max_len).cpu().tolist()
+    gen_ids = (
+        model.generate(images[:max_samples].to(device), max_len=max_len, beam_size=beam_size)
+        .cpu()
+        .tolist()
+    )
     preds = [vocab.decode(seq, skip_special_tokens=True, stop_at_eos=True) for seq in gen_ids]
     grid_path = save_captioning_grid(
         images=images[:max_samples],
@@ -173,6 +178,7 @@ def train_captioning(
     cap_cfg = get_section(cfg, "captioning", default=cfg if is_mapping_config(cfg) else {})
     epochs = int(cap_cfg.get("epochs", cfg.get("epochs", 25)))
     max_len = int(cap_cfg.get("max_len", cfg.get("max_len", 36)))
+    val_beam_size = int(cap_cfg.get("val_beam_size", cfg.get("val_beam_size", 1)))
     grad_clip = float(cap_cfg.get("grad_clip", cfg.get("grad_clip", 1.0)))
 
     explicit_device = device if device is not None else cap_cfg.get("device")
@@ -248,6 +254,7 @@ def train_captioning(
                 criterion=criterion,
                 device=resolved_device,
                 max_len=max_len,
+                beam_size=val_beam_size,
             )
             history["val_loss"].append(val_metrics["loss"])
             history["val_ppl"].append(val_metrics["perplexity"])
@@ -285,6 +292,7 @@ def train_captioning(
                     max_samples=viz_samples,
                     max_len=max_len,
                     device=resolved_device,
+                    beam_size=val_beam_size,
                 )
         else:
             print(f"Epoch [{epoch}/{epochs}] Train Loss: {train_loss:.4f} (PPL {train_ppl:.2f})")

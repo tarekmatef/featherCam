@@ -37,3 +37,9 @@ early_stopping:
 viz_dir: "outputs/captioning"
 viz_every: 2
 viz_samples: 4
+
+# Optional Transformer & Beam Search extensions (defaults preserve main baseline behavior)
+num_heads: 4
+ff_dim: 512
+val_beam_size: 1
+beam_size: 1
