@@ -1,6 +1,9 @@
 # FeatherCam
 
-End-to-end multimodal deep learning system on **Caltech-UCSD Birds-200-2011 (CUB-200-2011)** covering **(1) 200-class fine-grained classification & visual encoder training** (`FeatherNext` from scratch vs. `ConvNeXt-Base` transfer learning + Grad-CAM), **(2) CIE Lab image colorization** (U-Net decoder), and **(3) autoregressive image captioning** (LSTM decoder), built with PyTorch, Hydra, and Weights & Biases (W&B).
+End-to-end multimodal deep learning system on **Caltech-UCSD Birds-200-2011 (CUB-200-2011)** covering **(1) 200-class fine-grained classification & visual encoder training** (`FeatherNext` from scratch vs. `ConvNeXt-Base` transfer learning + Grad-CAM), **(2) CIE Lab image colorization** (U-Net decoder), and **(3) autoregressive image captioning** (LSTM & Transformer decoders), built with PyTorch, Hydra, and Weights & Biases (W&B).
+
+- **GitHub Repository:** https://github.com/tarekmatef/featherCam
+- **Trained Models (Google Drive):** https://drive.google.com/drive/folders/1iiU41ZrcZ5AAd0_ffpFGVsjGfgkpBDND?usp=sharing
 
 ---
 
