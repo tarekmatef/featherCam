@@ -5,6 +5,11 @@ import torch
 from torch import nn
 
 from src.config_utils import get_section
+from src.models.captioner_extensions import (
+    TransformerCaptionDecoder,
+    beam_search_lstm,
+    build_custom_caption_encoder,
+)
 from src.tracking.wandb_tracker import load_model_from_wandb, resolve_artifact_ref
 from src.training.checkpoint import load_checkpoint
 
@@ -217,13 +222,18 @@ class ImageCaptioner(nn.Module):
         return self
 
     def encode_images(self, images: torch.Tensor) -> torch.Tensor:
-        """Extract pooled latent features `(B, C)` from `images`."""
+        """Extract pooled `(B, C)` or spatial `(B, C, H', W')` features for the active decoder."""
+        use_spatial = bool(getattr(self.decoder, "uses_spatial_features", False))
         if self.freeze_encoder:
             with torch.no_grad():
                 feats = self.encoder.forward_features(images)
+                if use_spatial:
+                    return feats
                 pooled = self.encoder.forward_head(feats, pre_logits=True)
         else:
             feats = self.encoder.forward_features(images)
+            if use_spatial:
+                return feats
             pooled = self.encoder.forward_head(feats, pre_logits=True)
         return pooled
 
@@ -240,12 +250,30 @@ class ImageCaptioner(nn.Module):
         self,
         images: torch.Tensor,
         max_len: int = 36,
+        beam_size: int = 1,
     ) -> torch.Tensor:
-        """Generate token ID sequences autoregressively via greedy decoding."""
+        """Generate token ID sequences autoregressively via greedy or beam search decoding."""
         was_training = self.training
         self.eval()
         try:
             visual_features = self.encode_images(images)
+            if int(beam_size) > 1:
+                if hasattr(self.decoder, "generate_beam"):
+                    return self.decoder.generate_beam(
+                        visual_features=visual_features,
+                        bos_idx=self.bos_idx,
+                        eos_idx=self.eos_idx,
+                        max_len=max_len,
+                        beam_size=int(beam_size),
+                    )
+                return beam_search_lstm(
+                    decoder=self.decoder,
+                    visual_features=visual_features,
+                    bos_idx=self.bos_idx,
+                    eos_idx=self.eos_idx,
+                    max_len=max_len,
+                    beam_size=int(beam_size),
+                )
             return self.decoder.generate_greedy(
                 visual_features=visual_features,
                 bos_idx=self.bos_idx,
@@ -325,10 +353,18 @@ def build_captioning_model(
             device=device,
             _load_wandb_fn=_load_wandb_fn,
         )
+    elif encoder_name in ("custom_cnn", "feathernext"):
+        encoder, feature_dim = build_custom_caption_encoder(
+            encoder_name=encoder_name,
+            cfg=cfg,
+            cap_cfg=cap_cfg,
+            device=device,
+            _load_wandb_fn=_load_wandb_fn,
+        )
     else:
         raise ValueError(
             f"Unsupported captioning encoder_name: '{encoder_name}'. "
-            "Supported options are: ['convnext', 'mock']"
+            "Supported options are: ['convnext', 'custom_cnn', 'feathernext', 'mock']"
         )
 
     if decoder_type == "lstm":
@@ -341,10 +377,21 @@ def build_captioning_model(
             dropout=float(cap_cfg.get("dropout", 0.3)),
             pad_idx=pad_idx,
         )
+    elif decoder_type == "transformer":
+        decoder = TransformerCaptionDecoder(
+            feature_dim=feature_dim,
+            vocab_size=vocab_size,
+            embed_dim=int(cap_cfg.get("embed_dim", 256)),
+            num_heads=int(cap_cfg.get("num_heads", 4)),
+            num_layers=int(cap_cfg.get("num_layers", 2)),
+            ff_dim=int(cap_cfg.get("ff_dim", cap_cfg.get("hidden_dim", 512))),
+            dropout=float(cap_cfg.get("dropout", 0.2)),
+            pad_idx=pad_idx,
+        )
     else:
         raise ValueError(
             f"Unsupported captioning decoder_type: '{decoder_type}'. "
-            "Supported options are: ['lstm']"
+            "Supported options are: ['lstm', 'transformer']"
         )
 
     return ImageCaptioner(
