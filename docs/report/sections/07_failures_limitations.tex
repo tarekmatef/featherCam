@@ -11,9 +11,9 @@ In accordance with honest scientific reporting, we document key failure modes an
     \item \textbf{Colorization and captioning failure modes}: In Task~2, pixel-wise CIE Lab L1 regression yields slightly softer plumage saturation than ground truth on vivid species and exhibits occasional blue color bleeding across blurred bird--water splash boundaries (\Cref{fig:colorization_samples}, Row~4), reflecting inherent color ambiguity without an adversarial or perceptual loss. In Task~3, greedy \texttt{argmax} decoding on the single-layer LSTM without spatial attention favors CUB-200's dominant sentence template (\textit{``this bird has \dots''}) and sometimes misses localized details (e.g., webbed feet or curved bill shape), which motivated the stronger 2-layer Transformer decoder ($+0.179$ Test BLEU-4).
 \end{enumerate}
 
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=0.92\textwidth]{backbone_lr_1e-5_bad_tuning.png}
+    \includegraphics[width=0.92\textwidth,height=0.45\textheight,keepaspectratio]{backbone_lr_1e-5_bad_tuning.png}
     \caption{Diagnostic W\&B plot from early \texttt{FeatherNext} sweeps where inheriting $\texttt{backbone\_lr}=10^{-5}$ throttled the randomly initialized backbone, stalling validation accuracy at $0.7\text{--}2.1\%$ over 10 epochs.}
     \label{fig:backbone_lr_bug}
 \end{figure}

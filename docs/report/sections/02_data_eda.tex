@@ -19,9 +19,9 @@ CUB-200-2011 spans 200 bird species with an official training split of 5,994 ima
 \end{itemize}
 
 \subsection{Stage 2: Split and Leakage Audit}
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=0.9\textwidth]{eda_stage2_duplicates.jpg}
+    \includegraphics[width=0.88\textwidth,height=0.68\textheight,keepaspectratio]{eda_stage2_duplicates.jpg}
     \caption{Stage 2 leakage audit: manual visual verification of the one exact MD5 train/val duplicate and two 64-bit dHash train/test near-duplicate pairs.}
     \label{fig:eda_stage2_dups}
 \end{figure}
@@ -33,23 +33,23 @@ CUB-200-2011 spans 200 bird species with an official training split of 5,994 ima
 \end{itemize}
 
 \subsection{Stage 3: Image, Bounding-Box, and CIE Lab Distributions}
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=\textwidth]{eda_stage3_distributions.png}
+    \includegraphics[width=\textwidth,height=0.38\textheight,keepaspectratio]{eda_stage3_distributions.png}
     \caption{Stage 3 image EDA: (left) near-uniform class distribution across 200 species, (center) aspect ratio distribution (median $1.33$), and (right) bird bounding-box foreground area as a percentage of total image area (median $31.7\%$).}
     \label{fig:eda_stage3_dist}
 \end{figure}
 
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=\textwidth]{eda_stage3_p10_small_birds.jpg}
+    \includegraphics[width=\textwidth,height=0.45\textheight,keepaspectratio]{eda_stage3_p10_small_birds.jpg}
     \caption{Stage 3 outlier audit: eight training samples from the bottom 10\% ($p_{10} \le 13.9\%$) bird foreground area ratio with ground-truth bounding boxes overlaid, illustrating off-center small birds, foliage clutter, and occasional watermarks.}
     \label{fig:eda_stage3_p10}
 \end{figure}
 
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=\textwidth]{eda_stage3_lab_chrominance.png}
+    \includegraphics[width=\textwidth,height=0.35\textheight,keepaspectratio]{eda_stage3_lab_chrominance.png}
     \caption{Stage 3 CIE Lab pixel distributions sampled across 500 training images: lightness $L$, green--red $a$ ($81.9\%$ within $|a|<10$), and blue--yellow $b$ ($45.3\%$ within $|b|<10$).}
     \label{fig:eda_stage3_lab}
 \end{figure}
@@ -61,9 +61,9 @@ CUB-200-2011 spans 200 bird species with an official training split of 5,994 ima
 \end{itemize}
 
 \subsection{Stage 4: Caption Exploratory Data Analysis and Cleaning}
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=\textwidth]{eda_stage4_captions.png}
+    \includegraphics[width=\textwidth,height=0.38\textheight,keepaspectratio]{eda_stage4_captions.png}
     \caption{Stage 4 caption EDA across 116,568 descriptions: (left) word-length distribution with median $14$ and 99th percentile $32$, and (right) top 20 most frequent tokens dominated by plumage colors and bird anatomy.}
     \label{fig:eda_stage4_captions}
 \end{figure}
@@ -75,9 +75,9 @@ CUB-200-2011 spans 200 bird species with an official training split of 5,994 ima
 \end{itemize}
 
 \subsection{Stage 5: Visual Inspection, Augmentation, and Lab Pair Verification}
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=0.95\textwidth]{eda_stage5_samples_aug_lab.jpg}
+    \includegraphics[width=0.92\textwidth,height=0.72\textheight,keepaspectratio]{eda_stage5_samples_aug_lab.jpg}
     \caption{Stage 5 visual audit: validation crops (Col.~1), stochastic classification augmentations preserving plumage hue and bird morphology (Cols.~2--3), and Task~2 CIE Lab grayscale lightness inputs $L$ (Col.~4).}
     \label{fig:eda_stage5_vis}
 \end{figure}

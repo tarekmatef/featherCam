@@ -9,7 +9,14 @@ Following the encoder--decoder neural captioning paradigm~\cite{vinyals2015show}
     \item \textbf{Transformer Decoder (2-Layer, 4-Head)}: Replaces recurrent hidden-state propagation with a 2-layer causal Transformer decoder ($\texttt{embed\_dim}=256$, $\texttt{num\_heads}=4$, $\texttt{ff\_dim}=512$, $\texttt{dropout}=0.3$, $\texttt{lr}=5\times 10^{-4}$) attending directly to visual features.
 \end{enumerate}
 
-During training, both decoders use teacher forcing with token-level cross-entropy loss (ignoring \texttt{<pad>} indices), gradient clipping ($\texttt{grad\_clip}=1.0$), AdamW ($\texttt{weight\_decay}=10^{-4}$, $\texttt{batch\_size}=32$, 25 epochs), and \texttt{caption\_sampling="random"} (randomly sampling 1 of each image's 7--10 human captions per epoch as natural text augmentation). At inference time, captions are decoded autoregressively from \texttt{<bos>} via greedy \texttt{argmax} until either \texttt{<eos>} is emitted or the hard cap $\texttt{max\_len}=36$ is reached.
+During training, both decoders use teacher forcing with token-level cross-entropy loss (ignoring \texttt{<pad>} indices), gradient clipping ($\texttt{grad\_clip}=1.0$), AdamW ($\texttt{weight\_decay}=10^{-4}$, $\texttt{batch\_size}=32$, 25 epochs), and \texttt{caption\_sampling="random"} (randomly sampling 1 of each image's 7--10 human captions per epoch as natural text augmentation). At inference time, captions are decoded autoregressively from \texttt{<bos>} via greedy \texttt{argmax} until either \texttt{<eos>} is emitted or the hard cap $\texttt{max\_len}=36$ is reached (\Cref{fig:arch_captioning}).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth,height=0.40\textheight,keepaspectratio]{arch_captioning.png}
+    \caption{Task~3 autoregressive image captioning architectures pairing the frozen fine-tuned \texttt{ConvNeXt-Base} encoder with both our 1-layer LSTM baseline and 2-layer Transformer decoder.}
+    \label{fig:arch_captioning}
+\end{figure}
 
 \subsection{Evaluation Metrics and Results}
 Generated captions are scored on the 5,794 held-out CUB-200-2011 test images against \textbf{all 7--10 human reference captions per image} using standard multi-reference NLP metrics (\texttt{src/evaluation/captioning\_metrics.py}):
@@ -19,10 +26,11 @@ Generated captions are scored on the 5,794 held-out CUB-200-2011 test images aga
     \item \textbf{Perplexity ($\exp(\text{CE loss})$)}: Measures next-token predictive uncertainty under teacher forcing.
 \end{itemize}
 
-\begin{table}[H]
+\begin{table}[htbp]
 \centering
 \caption{Image captioning evaluation on the held-out CUB-200-2011 test split (5,794 images, multi-reference scoring against all captions per image).}
 \label{tab:task3_results}
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lccccc@{}}
 \toprule
 \textbf{Decoder (Frozen \texttt{ConvNeXt-Base})} & \textbf{Test Loss} & \textbf{Test PPL $\downarrow$} & \textbf{Test BLEU-1 $\uparrow$} & \textbf{Test BLEU-4 $\uparrow$} & \textbf{Test ROUGE-L $\uparrow$} \\
@@ -30,19 +38,20 @@ Generated captions are scored on the 5,794 held-out CUB-200-2011 test images aga
 LSTM Baseline ($\texttt{lr}=10^{-3}$, 25 ep) & \textbf{2.2982} & \textbf{9.96} & 0.8671 & 0.5011 & 0.6028 \\
 \textbf{Transformer (2-layer, $\texttt{lr}=5\times 10^{-4}$)} & 2.5788 & 13.18 & \textbf{0.9146} & \textbf{0.6797} & \textbf{0.7470} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=\textwidth]{captioning_curves.png}
+    \includegraphics[width=\textwidth,height=0.38\textheight,keepaspectratio]{captioning_curves.png}
     \caption{Task~3 captioning validation curves over 25 epochs comparing our frozen \texttt{ConvNeXt-Base} + LSTM baseline (\texttt{cap-convnext-lstm-v2}) against the 2-layer Transformer decoder.}
     \label{fig:captioning_curves}
 \end{figure}
 
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=0.78\textwidth]{captioning_samples_lstm.jpg}
+    \includegraphics[width=0.80\textwidth,height=0.72\textheight,keepaspectratio]{captioning_samples_lstm.jpg}
     \caption{Qualitative Task~3 generated captions alongside human reference captions from our frozen \texttt{ConvNeXt-Base} + LSTM model. Across four distinct poses of \textit{Black-footed Albatross}, the decoder generates visually grounded descriptions capturing dark wings, brown crown, long black bill, and neck posture.}
     \label{fig:captioning_samples}
 \end{figure}

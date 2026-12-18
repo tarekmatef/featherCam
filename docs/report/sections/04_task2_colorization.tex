@@ -9,6 +9,13 @@ To reuse the spatial representations learned in Task~1, we build \texttt{Coloriz
     \item \textbf{Output head}: A $1\times 1$ convolution followed by $\tanh$ predicts normalized chrominance $(\hat{a}, \hat{b}) \in [-1, 1]^2$, which is recombined with the ground-truth $L$ channel and converted back to RGB.
 \end{itemize}
 
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth,height=0.44\textheight,keepaspectratio]{arch_colorization_unet.png}
+    \caption{Task~2 CIE Lab colorization architecture pairing our fine-tuned \texttt{ConvNeXt-Base} encoder with a 5-stage multi-scale U-Net decoder and full-resolution $L_{\text{norm}}$ edge skip.}
+    \label{fig:arch_colorization}
+\end{figure}
+
 \subsection{Training Strategy and Experiments}
 We train with AdamW ($\texttt{lr}=10^{-3}$ for the decoder, $\texttt{weight\_decay}=10^{-4}$, $\texttt{batch\_size}=32$, 20 epochs, early stopping $\texttt{patience}=5$) in two progressive stages:
 \begin{enumerate}[leftmargin=*]
@@ -24,10 +31,11 @@ We evaluate colorization in RGB space using two complementary metrics:
     \item \textbf{MAE (Mean Absolute Error)}: Average absolute pixel difference; directly reflects perceptual color accuracy without disproportionately penalizing rare outliers.
 \end{itemize}
 
-\begin{table}[H]
+\begin{table}[htbp]
 \centering
 \caption{Colorization evaluation on CUB-200-2011 (5,794 held-out test images) comparing Stage~1 frozen encoder vs.\ Stage~2 end-to-end fine-tuning with L1 loss in CIE Lab space.}
 \label{tab:task2_results}
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lccccc@{}}
 \toprule
 \textbf{Experiment} & \textbf{Encoder Mode} & \textbf{Best Val PSNR} & \textbf{Test PSNR (dB) $\uparrow$} & \textbf{Test MAE $\downarrow$} & \textbf{Test L1 Loss $\downarrow$} \\
@@ -35,19 +43,20 @@ We evaluate colorization in RGB space using two complementary metrics:
 Stage 1 (Frozen) & Frozen & 24.44 dB & 24.33 dB & 0.0447 & 0.0651 \\
 \textbf{Stage 2 (Fine-tuned)} & \textbf{Unfrozen ($\text{lr}=10^{-5}$)} & \textbf{24.80 dB} & \textbf{24.60 dB} & \textbf{0.0441} & \textbf{0.0641} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=\textwidth]{colorization_curves.png}
+    \includegraphics[width=\textwidth,height=0.38\textheight,keepaspectratio]{colorization_curves.png}
     \caption{Task~2 Colorization training dynamics (\texttt{color-convnext-stage2-finetune-l1}): CIE Lab L1 loss (left), validation PSNR peaking at $24.80\text{ dB}$ (center), and validation MAE reaching $0.0432$ (right).}
     \label{fig:colorization_curves}
 \end{figure}
 
-\begin{figure}[H]
+\begin{figure}[htbp]
     \centering
-    \includegraphics[width=0.72\textwidth]{colorization_samples.jpg}
+    \includegraphics[width=0.72\textwidth,height=0.72\textheight,keepaspectratio]{colorization_samples.jpg}
     \caption{Qualitative Task~2 colorization results (\texttt{Grayscale Input} $|$ \texttt{Predicted Color} $|$ \texttt{Ground Truth}): the U-Net decoder cleanly separates warm brown bird plumage from cool blue ocean water (Rows~2--3), while blurred spray boundaries (Row~4) occasionally induce slight blue color bleeding.}
     \label{fig:colorization_samples}
 \end{figure}

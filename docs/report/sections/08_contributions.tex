@@ -1,20 +1,23 @@
 \section{Team Contributions}
 \label{sec:contributions}
 
-All code, configurations, and experiments were developed collaboratively via GitHub with individual commit histories. \Cref{tab:contributions} summarizes each team member's primary responsibilities.
+All code, configurations, and experiments are tracked in our GitHub repository (\url{https://github.com/tarekmatef/featherCam}) and Weights \& Biases workspace (\texttt{feathercam}). \Cref{tab:contributions} summarizes each Team~10 member's verifiable contributions aligned with the repository commit history and experiment logs as of the submission freeze.
 
 \begin{table}[H]
 \centering
-\caption{Team member responsibilities and verifiable GitHub contributions.}
+\caption{Team~10 member responsibilities and verifiable GitHub / W\&B contributions.}
 \label{tab:contributions}
-\begin{tabular}{@{}p{0.24\textwidth}p{0.70\textwidth}@{}}
+\begin{tabular}{@{}p{0.23\textwidth}p{0.11\textwidth}p{0.60\textwidth}@{}}
 \toprule
-\textbf{Team Member} & \textbf{Key Contributions} \\
+\textbf{Team Member} & \textbf{ID (Bylaw)} & \textbf{Verified Contributions} \\
 \midrule
-Tarek Atef & \todo{Fill in exact modules/tasks (e.g., \texttt{FeatherNext} design \& sweeps, colorization/captioning pipeline, Hydra CLI, W\&B tracking, report).} \\
-Peter Bassem & \todo{Fill in exact modules/tasks.} \\
-\todo{Member 3} & \todo{Fill in exact modules/tasks.} \\
-\todo{Member 4 (if any)} & \todo{Fill in exact modules/tasks.} \\
+Tarek Mohamed Atef \newline \textit{(Team Leader)} & 2300245 \newline (2023) & Modular PyTorch/Hydra codebase (\texttt{src/}, \texttt{config/}, CLI, unit tests), W\&B tracking \& hygiene, 5-stage CUB-200 EDA notebook \& augmentation pipeline, \texttt{FeatherNext} custom CNN design \& 4-stage sweeps (Grid vs.\ Random, depth-scaled group dropout, cosine warmup, label smoothing), \texttt{ConvNeXt-Base} transfer learning, Grad-CAM explainability, multi-metric test evaluation, Task~2 CIE Lab U-Net colorization (Stages~1 \& 2), Task~3 LSTM captioning pipeline, and final LaTeX report. \\
+\midrule
+Peter Bassem & 22P0186 \newline (2023) & Initial exploratory EDA notebook (\texttt{notebooks/preliminary\_eda.ipynb}), Task~3 2-layer Transformer caption decoder, beam search decoding, custom CNN caption-encoder extensions (\texttt{src/models/captioner\_extensions.py}, PR~\#1), and Transformer captioning experiments on W\&B. \\
+\midrule
+Habiba Ibrahim Abdelhady & 22P0155 \newline (2018) & No merged repository commits or tracked W\&B experiment runs prior to submission freeze. \\
+\midrule
+Mahmoud Ibrahim & 2200217 \newline (2018) & No merged repository commits or tracked W\&B experiment runs prior to submission freeze. \\
 \bottomrule
 \end{tabular}
 \end{table}

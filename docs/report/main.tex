@@ -1,7 +1,7 @@
 \documentclass[11pt,a4paper]{article}
 
 % --- Packages ---
-\usepackage[margin=1in]{geometry}
+\usepackage[margin=0.95in]{geometry}
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{lmodern}
@@ -17,6 +17,7 @@
 \usepackage{cleveref}
 \usepackage{listings}
 \usepackage{float}
+\usepackage[section]{placeins}
 \usepackage{enumitem}
 
 \hypersetup{
@@ -28,27 +29,42 @@
 
 \graphicspath{{figures/}{report/figures/}}
 
-% Helper macro for remaining experimental placeholders
-\newcommand{\todo}[1]{\textcolor{red!80!black}{\textbf{[TODO: #1]}}}
-
-% --- Title Metadata ---
-\title{\textbf{FeatherCam: From Pixels to Language}\\[0.4em]
-\large End-to-End Fine-Grained Bird Classification, Image Colorization, and Image Captioning on CUB-200-2011}
-
-\author{
-    % TODO: Fill in full team roster & student IDs
-    Tarek Atef \and Peter Bassem \and \todo{Add remaining team members} \\
-    \small Faculty of Engineering, Ain Shams University \\
-    \small CSE 485 / CSE 488: Deep Learning --- Instructors: Dr.\ Mahmoud Khalil, Eng.\ Seif Yasser
-}
-\date{December 2026}
-
 \begin{document}
 
-\maketitle
+% --- Ain Shams University Header ---
+\noindent
+\begin{minipage}[c]{0.74\textwidth}
+    {\small\textbf{AIN SHAMS UNIVERSITY}}\\
+    {\small\textbf{FACULTY OF ENGINEERING}}\\
+    {\footnotesize i-CREDIT HOURS ENGINEERING PROGRAMS}\\
+    {\footnotesize Computer Engineering and Software Systems / Computer and Artificial Intelligence Engineering}
+\end{minipage}
+\hfill
+\begin{minipage}[c]{0.22\textwidth}
+    \raggedleft
+    \includegraphics[height=2.2cm,keepaspectratio]{asu_logo.png}
+\end{minipage}
+
+\vspace{0.4em}
+\noindent\rule{\textwidth}{0.8pt}
+\vspace{1.2em}
+
+\begin{center}
+    {\LARGE\textbf{FeatherCam: From Pixels to Language}}\\[0.5em]
+    {\large End-to-End Fine-Grained Bird Classification, Image Colorization, and Image Captioning on CUB-200-2011}\\[0.8em]
+    {\normalsize\textbf{CSE 485 / CSE 488: Deep Learning} --- Final Project Report (\textbf{Team 10})}\\[0.3em]
+    {\small Instructors: Dr.\ Mahmoud Khalil, Eng.\ Seif Yasser}\\[1.0em]
+    \begin{tabular}{@{}lll@{}}
+        \textbf{Tarek Mohamed Atef} (2300245, Team Leader) & \quad & \textbf{Peter Bassem} (22P0186) \\
+        \textbf{Habiba Ibrahim Abdelhady} (22P0155) & \quad & \textbf{Mahmoud Ibrahim} (2200217) \\
+    \end{tabular}\\[0.8em]
+    {\small December 2026}
+\end{center}
+
+\vspace{0.5em}
 
 \begin{abstract}
-We present \textbf{FeatherCam}, an end-to-end multimodal deep learning system trained on the Caltech-UCSD Birds-200-2011 (CUB-200-2011) dataset. The system couples a shared visual encoder across three progressive tasks: (1) 200-class fine-grained bird species classification—comparing a custom ResNeXt-inspired CNN trained from scratch (\texttt{FeatherNext}) against transfer learning with pretrained \texttt{ConvNeXt-Base}; (2) grayscale-to-color image reconstruction in CIE Lab space using a multi-scale U-Net decoder built atop the trained encoder; and (3) autoregressive image-to-text captioning via a frozen visual encoder paired with an LSTM decoder. We document our exploratory data analysis, preprocessing and augmentation decisions, systematic architecture and hyperparameter sweeps tracked in Weights \& Biases, Grad-CAM explainability analysis, quantitative and qualitative evaluations, benchmarking against published CUB-200 results, and an honest post-mortem of failures and limitations.
+We present \textbf{FeatherCam}, an end-to-end multimodal deep learning system trained on the Caltech-UCSD Birds-200-2011 (CUB-200-2011) dataset. The system couples a shared visual encoder across three progressive tasks: (1) 200-class fine-grained bird species classification---comparing a custom ResNeXt-inspired CNN trained from scratch (\texttt{FeatherNext}, $29.32\%$ Top-1 / $54.71\%$ Top-5 test accuracy) against transfer learning with pretrained \texttt{ConvNeXt-Base} ($87.47\%$ Top-1 / $97.41\%$ Top-5 test accuracy); (2) grayscale-to-color image reconstruction in CIE Lab space using a multi-scale U-Net decoder built atop the fine-tuned encoder ($24.60\text{ dB}$ test PSNR, $0.0441$ test MAE); and (3) autoregressive image-to-text captioning via a frozen visual encoder paired with LSTM ($0.5011$ test BLEU-4) and 2-layer Transformer ($0.6797$ test BLEU-4, $0.7470$ test ROUGE-L) decoders. We document our five-stage exploratory data analysis, preprocessing and augmentation decisions, systematic architecture and hyperparameter sweeps tracked in Weights \& Biases, Grad-CAM explainability analysis, quantitative and qualitative evaluations, benchmarking against published CUB-200 results, and an honest post-mortem of failures and limitations.
 \end{abstract}
 
 \tableofcontents
